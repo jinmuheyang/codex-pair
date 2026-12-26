@@ -238,36 +238,51 @@ def parse_toml_text(text: str) -> dict[str, Any]:
     return _parse_toml_fallback(text)
 
 
-def resolve_preflight_targets(
-    profile: str | None = None,
-    config_overrides: list[str] | None = None,
-) -> tuple[str, ...]:
-    """Resolve HTTPS preflight URLs from active ~/.codex config, profile, -c overrides, or defaults."""
-    default_targets = (
-        "https://chatgpt.com/backend-api/ps/mcp",
-        "https://api.openai.com/v1/models",
-    )
+HEADLESS_BLOCKED_MCP_SERVERS: frozenset[str] = frozenset({"cua_repl", "node_repl"})
+HEADLESS_BLOCKED_PLUGIN_NAMES: frozenset[str] = frozenset(
+    {
+        "browser",
+        "chrome",
+        "chrome-internal",
+        "chrome-dev",
+        "computer-use",
+        "unified-computer-use",
+        "record-and-replay",
+    }
+)
 
+
+def _merge_nested_tables(dst: dict[str, dict[str, Any]], src: Any) -> None:
+    if not isinstance(src, dict):
+        return
+    for key, val in src.items():
+        if isinstance(key, str) and isinstance(val, dict):
+            merged = dict(dst.get(key, {}))
+            merged.update(val)
+            dst[key] = merged
+
+
+def _load_effective_codex_config(profile: str | None = None) -> dict[str, Any]:
+    """Load merged effective fields from $CODEX_HOME/config.toml and optional profile."""
     codex_home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")).expanduser()
     config_path = codex_home / "config.toml"
 
-    provider_name: str | None = None
-    providers: dict[str, dict[str, Any]] = {}
+    effective: dict[str, Any] = {
+        "model_provider": None,
+        "model_providers": {},
+        "plugins": {},
+        "mcp_servers": {},
+    }
 
     def _merge_cfg(cfg: Any) -> None:
-        nonlocal provider_name
         if not isinstance(cfg, dict):
             return
         pname = cfg.get("model_provider")
         if isinstance(pname, str) and pname.strip():
-            provider_name = pname.strip()
-        provs = cfg.get("model_providers")
-        if isinstance(provs, dict):
-            for k, v in provs.items():
-                if isinstance(k, str) and isinstance(v, dict):
-                    merged = dict(providers.get(k, {}))
-                    merged.update(v)
-                    providers[k] = merged
+            effective["model_provider"] = pname.strip()
+        _merge_nested_tables(effective["model_providers"], cfg.get("model_providers"))
+        _merge_nested_tables(effective["plugins"], cfg.get("plugins"))
+        _merge_nested_tables(effective["mcp_servers"], cfg.get("mcp_servers"))
 
     base_cfg: Any = None
     if config_path.is_file():
@@ -290,6 +305,75 @@ def resolve_preflight_targets(
                 _merge_cfg(parse_toml_text(profile_path.read_text(encoding="utf-8")))
             except Exception:
                 pass
+
+    return effective
+
+
+def resolve_headless_desktop_overrides(
+    profile: str | None = None,
+    config_overrides: list[str] | None = None,
+) -> list[str]:
+    """Return targeted `-c` overrides disabling configured desktop GUI / browser-control MCPs and plugins.
+
+    Only emits overrides for servers/plugins actually present and enabled in active Codex config so older
+    CLI builds or minimal configs never fail on unknown tables or incomplete `mcp_servers.<name>` definitions.
+    Explicit caller `-c` overrides on the same key always take precedence.
+    """
+    effective = _load_effective_codex_config(profile=profile)
+
+    explicit_keys: set[tuple[str, ...]] = set()
+    for item in config_overrides or []:
+        if "=" not in item:
+            continue
+        raw_k, _ = item.split("=", 1)
+        parts = tuple(_split_toml_path(raw_k))
+        if parts:
+            explicit_keys.add(parts)
+
+    overrides: list[str] = []
+
+    mcp_servers: dict[str, dict[str, Any]] = effective["mcp_servers"]
+    for server_name in sorted(mcp_servers.keys()):
+        if server_name not in HEADLESS_BLOCKED_MCP_SERVERS:
+            continue
+        entry = mcp_servers[server_name]
+        if entry.get("enabled") is False:
+            continue
+        if ("mcp_servers", server_name, "enabled") in explicit_keys:
+            continue
+        overrides.append(f"mcp_servers.{server_name}.enabled=false")
+
+    plugins: dict[str, dict[str, Any]] = effective["plugins"]
+    for plugin_id in sorted(plugins.keys()):
+        base_name = plugin_id.split("@", 1)[0]
+        if base_name not in HEADLESS_BLOCKED_PLUGIN_NAMES:
+            continue
+        if "." in plugin_id:
+            continue
+        entry = plugins[plugin_id]
+        if entry.get("enabled") is False:
+            continue
+        if ("plugins", plugin_id, "enabled") in explicit_keys:
+            continue
+        # Codex CLI `-c` parses dotted paths literally without TOML quote-unwrapping on plugin IDs.
+        overrides.append(f"plugins.{plugin_id}.enabled=false")
+
+    return overrides
+
+
+def resolve_preflight_targets(
+    profile: str | None = None,
+    config_overrides: list[str] | None = None,
+) -> tuple[str, ...]:
+    """Resolve HTTPS preflight URLs from active ~/.codex config, profile, -c overrides, or defaults."""
+    default_targets = (
+        "https://chatgpt.com/backend-api/ps/mcp",
+        "https://api.openai.com/v1/models",
+    )
+
+    effective = _load_effective_codex_config(profile=profile)
+    provider_name: str | None = effective["model_provider"]
+    providers: dict[str, dict[str, Any]] = effective["model_providers"]
 
     for item in config_overrides or []:
         if "=" not in item:

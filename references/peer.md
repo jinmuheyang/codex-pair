@@ -1,47 +1,32 @@
-# Peer Collaboration & Co-Review
+# Blind Peer Collaboration
 
-Reference for equal-footing collaboration with Codex: joint architectural design, doc/spec/rule co-review, trade-off debates, and open-ended second opinions. Uses `codex_run.py` purely as a reliable transport (`--mode read-only`, freeform Markdown, **no `--receipt`**).
+Branch delta for equal-footing second-model collaboration: joint architectural design, doc/spec/rule co-review, and open-ended trade-offs. Uses `codex_run.py` as a freeform Markdown transport in a **fresh thread** (`start`).
 
-## 1. Unanchored Framing
+## 1. Blind First Pass (Setup, Prompt & Dispatch Delta)
 
-Form Antigravity's own initial assessment independently before reading Codex's reply, and keep that draft out of Codex's prompt to prevent anchoring or sycophancy bias.
+Work **blind** on the first pass so neither model anchors the other:
 
-Write the prompt file with:
-- The user's raw goal, context, and stated constraints.
-- **Sparse pointers** to every file in scope (use exact absolute paths when files span directories or live outside a Git repo).
-- An explicit invitation to analyze independently from Codex's own strengths, challenge premises, call out blind spots, and name concrete trade-offs.
+1. **Record Antigravity's independent position**: write Antigravity's own brief initial assessment to `<Artifact Directory Path>/scratch/<task>_ag_draft.md` before reading Codex's reply.
+2. **Write the blind prompt**: give Codex only the user's raw goal, context, stated constraints, **sparse pointers** to every file in scope (exact absolute paths when files span directories), and an explicit invitation to analyze independently, challenge premises, surface blind spots, and name concrete trade-offs — keeping Antigravity's draft conclusions strictly out of the prompt.
+3. **Dispatch flags**: add `--mode read-only` to `codex_run.py start` for freeform Markdown output. Keep default thread persistence so cross-examination `resume` remains available; add `--ephemeral` only for quick one-shot queries that will need no follow-up.
 
-**Done when** the prompt conveys the full problem and source pointers with zero leakage of Antigravity's draft conclusions.
+**Done when** Antigravity's independent draft is saved in scratch, the Codex prompt conveys full problem context and **sparse pointers** with zero draft conclusions, and the run launches via `start --mode read-only`.
 
-## 2. Dispatch as Freeform Transport
+## 2. Optional Cross-Examination (1 Round Max)
 
-Start a **fresh thread** in `--mode read-only` without `--receipt` (leaving output as freeform Markdown):
+Compare Codex's independent reply against `<task>_ag_draft.md`:
 
-```bash
-~/.gemini/config/skills/codex-pair/scripts/codex_run.py start \
-  --cwd /abs/project/or/common/dir \
-  --mode read-only \
-  --skip-git-repo-check \
-  --prompt-file /abs/path/to/peer_prompt.md
-```
+- **Aligned or complementary**: proceed directly to Step 3 synthesis.
+- **Substantive disagreement or tension**: run **at most one** `resume` turn on the same `thread_id` sharing Antigravity's contrasting position and rationale; ask Codex to steelman/rebut with concrete evidence and revise only where evidence outweighs its view.
 
-- On Windows, invoke via `python <skill_dir>/scripts/codex_run.py ...` instead of relying on `+x` shebang.
-- Omit `--skip-git-repo-check` when `--cwd` is already inside a Git repository.
-- Keep default thread persistence so a `resume` rebuttal round remains available if needed; add `--ephemeral` only for quick one-shot questions that will never need follow-up.
+**Done when** alignment is confirmed or the single cross-examination round completes.
 
-## 3. Optional Cross-Examination (1 Round Max)
+## 3. Fact-Check & Dual-Perspective Synthesis (Steps 4–5)
 
-Compare Codex's independent analysis against Antigravity's own assessment:
-
-- **Aligned or purely complementary**: skip straight to synthesis — do not spend an extra turn.
-- **Substantive disagreement or tension**: run **at most one** `resume` turn on the same `thread_id` sharing Antigravity's contrasting position and rationale, asking Codex to steelman/rebut or refine where it genuinely disagrees (explicitly discouraging polite capitulation).
-
-## 4. Fact-Check & Dual-Perspective Synthesis
-
-1. Verify every concrete file, line, config, or behavior claim Codex made against the actual source files; drop or correct ungrounded claims before reporting.
-2. Discard the `task -> thread_id` mapping and deliver an **outcome-only reply** in the user's language structured around:
+1. Verify every concrete file, line, config, or behavior claim Codex made against actual source files; drop or correct ungrounded claims.
+2. In Step 5's **outcome-only reply**, structure the synthesis as:
    - **Consensus**: points both models independently converged on.
-   - **Divergences & trade-offs**: genuine disagreements preserved intact with each side's rationale (never silently flattened into a single voice).
+   - **Divergences & trade-offs**: genuine disagreements preserved intact with each side's rationale.
    - **Recommendation & decisions**: concrete next options requiring the user's call.
 
-**Done when** factual claims are verified against source files, any substantive divergence was tested (at most 1 `resume` round) and preserved transparently, and the user receives clear options to decide.
+**Done when** every factual claim is verified against source files, any substantive divergence was tested (at most 1 `resume` round) and preserved transparently, and the **outcome-only reply** presents clear options for the user.

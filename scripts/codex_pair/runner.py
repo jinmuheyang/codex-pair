@@ -24,7 +24,7 @@ from .common import (
     truncate_utf8_bytes,
     validate_config_overrides,
 )
-from .config import preflight_network_check
+from .config import preflight_network_check, resolve_headless_desktop_overrides
 from .exec_backend import build_command, run_exec_backend
 from .git_ops import (
     collect_git_diff_summary,
@@ -75,6 +75,13 @@ def run_codex(args: argparse.Namespace) -> int:
     config_overrides = validate_config_overrides(getattr(args, "config", None))
     profile = getattr(args, "profile", None)
     trust = bool(getattr(args, "trust", False))
+    allow_desktop = bool(getattr(args, "allow_desktop", False))
+    desktop_isolation_overrides = (
+        []
+        if allow_desktop
+        else resolve_headless_desktop_overrides(profile=profile, config_overrides=config_overrides)
+    )
+    effective_config_overrides = [*desktop_isolation_overrides, *config_overrides]
     idle_timeout = float(getattr(args, "idle_timeout", 0.0) or 0.0)
     worktrees_root = Path(getattr(args, "worktrees_root", None) or DEFAULT_WORKTREES_ROOT).expanduser().resolve()
 
@@ -109,7 +116,7 @@ def run_codex(args: argparse.Namespace) -> int:
             placeholder_report,
             schema_path,
             images=images,
-            config_overrides=config_overrides,
+            config_overrides=effective_config_overrides,
         )
         print("=== CODEX DRY RUN ===")
         print(f"codex_bin: {codex_bin}")
@@ -123,6 +130,12 @@ def run_codex(args: argparse.Namespace) -> int:
         print(f"effort: {effort_label}")
         if profile:
             print(f"profile: {profile}")
+        if allow_desktop:
+            print("desktop_isolation: disabled (--allow-desktop)")
+        elif desktop_isolation_overrides:
+            print(f"desktop_isolation: enabled ({', '.join(desktop_isolation_overrides)})")
+        else:
+            print("desktop_isolation: enabled (no desktop plugins/MCPs active in config)")
         if config_overrides:
             print(f"config: {', '.join(config_overrides)}")
         if images:
@@ -141,7 +154,7 @@ def run_codex(args: argparse.Namespace) -> int:
         return 0
 
     if not args.no_preflight:
-        ok, detail = preflight_network_check(profile=profile, config_overrides=config_overrides)
+        ok, detail = preflight_network_check(profile=profile, config_overrides=effective_config_overrides)
         if not ok:
             print(
                 f"codex_run.py preflight failed: {detail}. "
@@ -204,7 +217,7 @@ def run_codex(args: argparse.Namespace) -> int:
         report_path,
         schema_path,
         images=images,
-        config_overrides=config_overrides,
+        config_overrides=effective_config_overrides,
     )
     display_cmd = _format_command_for_display(cmd)
     start_time = time.monotonic()
@@ -296,6 +309,8 @@ def run_codex(args: argparse.Namespace) -> int:
         "effort": args.effort,
         "profile": profile,
         "trust": trust,
+        "allow_desktop": allow_desktop,
+        "desktop_isolation_overrides": desktop_isolation_overrides,
         "config": config_overrides,
         "images": [str(p) for p in images],
         "cwd": str(cwd),
@@ -352,6 +367,10 @@ def run_codex(args: argparse.Namespace) -> int:
         print(f"profile: {profile}")
     if trust:
         print("trust: enabled")
+    if allow_desktop:
+        print("desktop_isolation: disabled (--allow-desktop)")
+    elif desktop_isolation_overrides:
+        print(f"desktop_isolation: enabled ({len(desktop_isolation_overrides)} override(s))")
     if config_overrides:
         print(f"config: {', '.join(config_overrides)}")
     if images:

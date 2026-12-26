@@ -42,7 +42,7 @@
 ### 场景 D：平等联手讨论 / 架构权衡 / 规则与文档共审（Peer 模式）
 - **适用**：联手审阅 `AGENTS.md` / RFC / 技术方案、做开放式架构选型、或者需要第二模型的独立批判视角。
 - **机制**（详见 [references/peer.md](./references/peer.md)）：
-  1. **防锚定独立分析**：Antigravity 先形成自己的判断但不塞进 Codex 的 prompt，只传原始目标、约束和文件路径指针，让 Codex 独立发挥。
+  1. **盲审独立初判**：Antigravity 先把自己的独立初判落盘到 scratch，不将草稿结论塞进 Codex 的 prompt，只传原始目标、约束和文件路径指针，避免双方相互锚定。
   2. **自由文本传输**：走 `codex_run.py start --mode read-only`（**不挂 `--receipt`**），保留零轮询与防刷屏保护，但不受代码缺陷表束缚。
   3. **自动交叉质证（最多 1 轮）**：若双方独立结论一致或互补，直接汇总；若存在实质分歧，自动 `resume` 1 轮交换反驳意见（避免礼貌妥协）。
   4. **事实核查 + 双视角汇总**：核实所有文件/事实引用后，明确呈现**共识**、**真实分歧与各自理由**、以及**待你拍板的选项**。
@@ -94,6 +94,7 @@
 | **CLI 路径与兼容** | 自动发现（`--codex-bin` → `CODEX_BIN` → `PATH` → `ChatGPT.app` / `Codex.app` 内置 CLI → Homebrew） | 纯 Python 标准库（含 Python 3.9/3.10 的 TOML 解析 fallback），脚本已带 `+x` 可直接执行 |
 | **模型 / 配置与图片** | 继承 `~/.codex/config.toml` | 临时覆盖：`--model`、`--effort`、`--profile`、可重复 `-c key=value`；附带图片用可重复 `--image <file>`；确需持久化信任项目内 `.codex` 配置时可显式加 `--trust`（仅 `exec`） |
 | **权限模式 (`--mode`)** | `workspace-write`（仅限工作区写入、免交互审批；派发前检查 `git status` 避开脏文件冲突） | 代码审阅与 Peer 协作均用 `read-only`；跨目录/系统级写入需你明确授权后才用 `full-access` |
+| **无头桌面隔离** | **默认开启**：自动对本次进程注入 `-c` 覆盖，禁用已启用的桌面/浏览器控制插件（`browser`/`chrome`/`chrome-internal`/`chrome-dev`/`computer-use`/`unified-computer-use`/`record-and-replay`）及 `cua_repl`/`node_repl` MCP，防止后台抢键鼠或接管前台 Chrome | 仅当用户明确授权 Codex 操作桌面/浏览器时才传 `--allow-desktop`（或用 `-c` 显式覆盖）；沙箱内遇无头 Chrome 渲染受阻时，由 Antigravity 在外部出图并通过 `resume --image` 喂回验稿 |
 | **Worktree 托管与审计** | `start`/`fork --worktree` 由 wrapper 统一创建在 `~/.gemini/codex-pair-worktrees/` | 并发路径 100% 确定，启动阶段空失败自动清理；`resume --worktree` 前置拦截；随时用 `worktrees` 审计遗留工作树 |
 | **终端实时监控 (`watch`)** | **默认关闭**（不自动弹 Terminal 窗口） | 派发时说「帮我开终端看进度」（加 `--watch-terminal`），或随时手动执行 `watch`（0 token 消耗） |
 | **等待与防卡死机制** | 后台异步运行，完成后自动唤醒，**零轮询** | 总墙钟超时默认 6 小时（`--timeout 21600`）；易挂起任务可加 `--idle-timeout <秒>`，连续静默无新事件时自动中止并保留 `thread_id` 与日志 |

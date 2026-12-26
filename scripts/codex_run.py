@@ -45,8 +45,11 @@ from codex_pair.common import (  # noqa: E402
     validate_config_overrides,
 )
 from codex_pair.config import (  # noqa: E402
+    HEADLESS_BLOCKED_MCP_SERVERS,
+    HEADLESS_BLOCKED_PLUGIN_NAMES,
     parse_toml_text,
     preflight_network_check,
+    resolve_headless_desktop_overrides,
     resolve_preflight_targets,
 )
 from codex_pair.events import (  # noqa: E402
@@ -89,6 +92,8 @@ __all__ = [
     "DEFAULT_RUNS_ROOT",
     "DEFAULT_TIMEOUT_SECONDS",
     "DEFAULT_WORKTREES_ROOT",
+    "HEADLESS_BLOCKED_MCP_SERVERS",
+    "HEADLESS_BLOCKED_PLUGIN_NAMES",
     "RECEIPT_PRESETS",
     "SCHEMAS_DIR",
     "SKILL_ROOT",
@@ -112,6 +117,7 @@ __all__ = [
     "parse_toml_text",
     "preflight_network_check",
     "remove_managed_worktree",
+    "resolve_headless_desktop_overrides",
     "resolve_images",
     "resolve_output_schema",
     "resolve_preflight_targets",
@@ -221,6 +227,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
             "--trust",
             action="store_true",
             help="Opt-in: pass --trust to `codex exec` to persist project trust for project-local .codex config/MCP.",
+        )
+        sub.add_argument(
+            "--allow-desktop",
+            action="store_true",
+            help=(
+                "Opt-in: allow Codex to inherit desktop GUI / browser-control plugins and MCP servers "
+                "(disabled by default for headless isolation)."
+            ),
         )
         sub.add_argument(
             "--ephemeral",

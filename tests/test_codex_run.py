@@ -436,6 +436,115 @@ class CommandBuildAndPreflightTests(unittest.TestCase):
                         "https://cli.example/v1/models",
                     )
 
+    def test_headless_desktop_isolation_overrides_and_opt_out(self) -> None:
+        base_toml = "\n".join(
+            [
+                '[plugins."browser@openai-bundled"]',
+                "enabled = true",
+                '[plugins."chrome@openai-bundled"]',
+                "enabled = true",
+                '[plugins."computer-use@openai-bundled"]',
+                "enabled = false",
+                '[plugins."unified-computer-use@openai-bundled"]',
+                "enabled = true",
+                '[plugins."documents@openai-primary-runtime"]',
+                "enabled = true",
+                "",
+                "[mcp_servers.node_repl]",
+                'command = "/usr/bin/node"',
+                "[mcp_servers.cua_repl]",
+                'command = "/usr/bin/cua"',
+                "enabled = false",
+                "[mcp_servers.docs_mcp]",
+                'command = "/usr/bin/docs"',
+            ]
+        )
+        profile_toml = "\n".join(
+            [
+                '[plugins."computer-use@openai-bundled"]',
+                "enabled = true",
+                "[mcp_servers.cua_repl]",
+                "enabled = true",
+            ]
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            codex_home = tmp_path / "codex_home"
+            codex_home.mkdir()
+            (codex_home / "config.toml").write_text(base_toml + "\n", encoding="utf-8")
+            (codex_home / "desktop_prof.config.toml").write_text(profile_toml + "\n", encoding="utf-8")
+            fake_bin = _write_dummy_executable(tmp_path, "fake_codex")
+
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(codex_home)}, clear=False):
+                # Base config: blocks enabled desktop plugins and enabled desktop MCPs only
+                overrides = codex_run.resolve_headless_desktop_overrides()
+                self.assertEqual(
+                    overrides,
+                    [
+                        "mcp_servers.node_repl.enabled=false",
+                        "plugins.browser@openai-bundled.enabled=false",
+                        "plugins.chrome@openai-bundled.enabled=false",
+                        "plugins.unified-computer-use@openai-bundled.enabled=false",
+                    ],
+                )
+
+                # Profile enabling computer-use & cua_repl must also be caught
+                prof_overrides = codex_run.resolve_headless_desktop_overrides(profile="desktop_prof")
+                self.assertEqual(
+                    prof_overrides,
+                    [
+                        "mcp_servers.cua_repl.enabled=false",
+                        "mcp_servers.node_repl.enabled=false",
+                        "plugins.browser@openai-bundled.enabled=false",
+                        "plugins.chrome@openai-bundled.enabled=false",
+                        "plugins.computer-use@openai-bundled.enabled=false",
+                        "plugins.unified-computer-use@openai-bundled.enabled=false",
+                    ],
+                )
+
+                # Explicit caller -c overrides must not be duplicated or clobbered
+                custom_overrides = codex_run.resolve_headless_desktop_overrides(
+                    config_overrides=[
+                        "mcp_servers.node_repl.enabled=true",
+                        "plugins.chrome@openai-bundled.enabled=true",
+                    ]
+                )
+                self.assertNotIn("mcp_servers.node_repl.enabled=false", custom_overrides)
+                self.assertNotIn("plugins.chrome@openai-bundled.enabled=false", custom_overrides)
+                self.assertIn("plugins.browser@openai-bundled.enabled=false", custom_overrides)
+
+                # Dry-run injects isolation overrides by default, and omits them with --allow-desktop
+                code_iso, out_iso, _ = _run_main_captured(
+                    ["start", "--cwd", str(tmp_path), "--codex-bin", str(fake_bin), "--dry-run"]
+                )
+                self.assertEqual(code_iso, 0)
+                self.assertIn("desktop_isolation: enabled", out_iso)
+                self.assertIn("mcp_servers.node_repl.enabled=false", out_iso)
+                self.assertIn("plugins.unified-computer-use@openai-bundled.enabled=false", out_iso)
+
+                code_allow, out_allow, _ = _run_main_captured(
+                    [
+                        "start",
+                        "--cwd",
+                        str(tmp_path),
+                        "--codex-bin",
+                        str(fake_bin),
+                        "--allow-desktop",
+                        "--dry-run",
+                    ]
+                )
+                self.assertEqual(code_allow, 0)
+                self.assertIn("desktop_isolation: disabled (--allow-desktop)", out_allow)
+                self.assertNotIn("mcp_servers.node_repl.enabled=false", out_allow)
+
+            # Empty CODEX_HOME produces zero overrides (safe on minimal/older CLI setups)
+            empty_home = tmp_path / "empty_codex_home"
+            empty_home.mkdir()
+            (empty_home / "config.toml").write_text("", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(empty_home)}, clear=False):
+                self.assertEqual(codex_run.resolve_headless_desktop_overrides(), [])
+
 
 class ExecBackendIntegrationTests(unittest.TestCase):
     def _make_fake_exec_codex(self, tmp_path: Path, script_body: str, name: str = "fake_codex.py") -> Path:
