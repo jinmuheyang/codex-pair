@@ -13,12 +13,19 @@ Branch delta for `--worktree` tasks and multi-wave dependent subtasks. All Git i
 
 Use for 1–2 independent or exploratory tracks where main-workspace changes should stay uncommitted.
 
-1. **Dispatch & verify**: run each track with `--worktree` (optionally `--receipt task`), then inspect every worktree diff and test output directly against its **blueprint**.
-2. **Report & get approval**: present the verified summary and obtain confirmation before applying changes to the main workspace.
-3. **Clean patch apply**: pre-check tracked diffs (`git -C <worktree_path> diff`) with `git apply --check`, apply via `git apply --3way` in the main repo, copy only in-scope untracked files (excluding build/cache artifacts), and re-run verification checks in the main workspace.
-4. **Cleanup**: prune the temporary worktree via Guardrail 4 once main-workspace verification is **green**.
+### 1. Dispatch, verify & pause for approval
 
-**Done when** tracked diffs and in-scope untracked files are applied cleanly, main-workspace verification is **green**, and the temporary worktree is pruned via Guardrail 4.
+1. **Dispatch & verify**: run each track with `--worktree` (optionally `--receipt task`), then inspect every worktree diff and test output directly against its **blueprint**.
+2. **Report & pause**: present the verified summary and stop to obtain user confirmation before modifying the main workspace.
+
+**Done when** every worktree diff/test is verified against its **blueprint** and the user either approves applying changes or confirms discarding them.
+
+### 2. Apply & clean up
+
+1. **Clean patch apply** (if approved): pre-check tracked diffs (`git -C <worktree_path> diff`) with `git apply --check`, apply via `git apply --3way` in the main repo, copy only in-scope untracked files (excluding build/cache artifacts), and re-run verification checks in the main workspace.
+2. **Cleanup**: prune the temporary worktree via Guardrail 4 once main-workspace verification is **green** (or immediately if the user declined the changes).
+
+**Done when** either approved diffs and untracked files are applied cleanly with **green** main-workspace verification or declined changes are discarded, and the temporary worktree is pruned via Guardrail 4.
 
 ## Tier 2: Multi-Wave DAG (Local Integration Branch)
 
@@ -34,8 +41,8 @@ Decompose the spec into a task DAG with explicit dependencies and wave **frontie
 
 For each wave:
 1. Dispatch only the unblocked **frontier** concurrently via `--worktree` from the integration branch.
-2. Confirm every completed worktree's `base_head` matches the current integration branch tip (`HEAD`), inspect its full diff, and verify its acceptance checks.
-3. Merge and commit each verified wave onto the local integration branch to advance `HEAD` and unlock the next frontier. Keep intermediate wave wakeups to one sentence.
+2. Confirm every completed worktree's `base_head` matches the wave's starting integration-branch `HEAD`, inspect its full diff, and verify its acceptance checks before merging.
+3. Merge and commit each verified wave onto the local integration branch to advance `HEAD` and unlock the next frontier.
 
 **Done when** every DAG node is verified and committed on the local integration branch.
 

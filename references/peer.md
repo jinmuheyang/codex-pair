@@ -17,7 +17,7 @@ Work **blind** on the first pass so neither model anchors the other:
 Compare Codex's independent reply against `<task>_host_draft.md`:
 
 - **Aligned or complementary**: proceed directly to Step 3 synthesis.
-- **Substantive disagreement or tension**: run one `resume` turn on the same `thread_id` sharing the host agent's contrasting position and rationale; ask Codex to steelman/rebut with concrete evidence, explicitly state **which new evidence changed its judgment and which did not (with rationale)**, and revise only where evidence outweighs its view.
+- **Substantive disagreement or tension**: run one `resume` turn on the same `thread_id` sharing the host agent's contrasting position and rationale; ask Codex to steelman/rebut with concrete evidence, explicitly state which new evidence changed its judgment and which did not (with rationale), and revise only where evidence outweighs its view.
 - **New option surfaced in round 2**: surface the newly proposed option and open questions in Step 3 so the user decides whether to run an extra round.
 
 **Done when** alignment is confirmed or the single cross-examination round completes.

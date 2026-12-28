@@ -1,6 +1,6 @@
 # Live Control, Maintenance & Recovery
 
-On-demand reference for mid-turn `--backend app-server` control, run/worktree maintenance, sandbox-blocked visual QA, and non-zero exit recovery. Run `codex_run.py <subcommand> --help` for exact flags.
+On-demand reference for mid-turn `--backend app-server` control, run/worktree maintenance, sandbox-blocked visual QA, and failure recovery. Run `codex_run.py <subcommand> --help` for exact flags.
 
 ## Mid-Turn Control (`--backend app-server`)
 
