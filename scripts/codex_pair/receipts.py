@@ -139,6 +139,20 @@ def validate_json_schema(instance: Any, schema: dict[str, Any], path: str = "$")
         if isinstance(max_len, int) and len(instance) > max_len:
             errors.append(f"{path}: string length {len(instance)} > maxLength {max_len}")
 
+    elif isinstance(instance, (int, float)) and not isinstance(instance, bool):
+        minimum = schema.get("minimum")
+        maximum = schema.get("maximum")
+        excl_min = schema.get("exclusiveMinimum")
+        excl_max = schema.get("exclusiveMaximum")
+        if isinstance(minimum, (int, float)) and not isinstance(minimum, bool) and instance < minimum:
+            errors.append(f"{path}: value {instance} < minimum {minimum}")
+        if isinstance(maximum, (int, float)) and not isinstance(maximum, bool) and instance > maximum:
+            errors.append(f"{path}: value {instance} > maximum {maximum}")
+        if isinstance(excl_min, (int, float)) and not isinstance(excl_min, bool) and instance <= excl_min:
+            errors.append(f"{path}: value {instance} <= exclusiveMinimum {excl_min}")
+        if isinstance(excl_max, (int, float)) and not isinstance(excl_max, bool) and instance >= excl_max:
+            errors.append(f"{path}: value {instance} >= exclusiveMaximum {excl_max}")
+
     if isinstance(instance, dict):
         required = schema.get("required")
         if isinstance(required, list):

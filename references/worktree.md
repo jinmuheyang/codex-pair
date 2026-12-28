@@ -7,7 +7,7 @@ Branch delta for `--worktree` tasks and multi-wave dependent subtasks. All Git i
 1. **Forks from committed `HEAD`**: `codex_run.py start|fork --worktree` creates a detached worktree from current Git `HEAD`. Uncommitted working-tree edits in the main repo are invisible to Codex inside it.
 2. **Resume by path**: continue inside an existing worktree via `resume --cwd <existing_worktree_path>` (omitting `--worktree`).
 3. **Inspect before merge & preserve user edits**: review `=== GIT DIFF SUMMARY ===`, `git -C <worktree_path> status --short`, and `git -C <worktree_path> diff`, plus main-repo `git status` for overlapping edits. Leave worktree changes uncommitted unless Tier 2 integration commits are approved.
-4. **Clean up via Git only**: keep worktrees on disk until merge and verification pass (or the user confirms discarding them); audit lingering worktrees with `codex_run.py worktrees --existing-only` and remove them via `git -C <main_repo> worktree remove [--force] <worktree_path>` followed by `git -C <main_repo> worktree prune` (not `rm -rf`).
+4. **Clean up via Git only**: keep worktrees on disk until merge and verification pass (or the user confirms discarding them); audit lingering worktrees with `codex_run.py worktrees --existing-only` and remove them via `git -C <main_repo> worktree remove [--force] <worktree_path>` followed by `git -C <main_repo> worktree prune` (never `rm -rf`).
 
 ## Tier 1: Single-Wave Patch (Default)
 
@@ -16,9 +16,9 @@ Use for 1–2 independent or exploratory tracks where main-workspace changes sho
 1. **Dispatch & verify**: run each track with `--worktree` (optionally `--receipt task`), then inspect every worktree diff and test output directly against its **blueprint**.
 2. **Report & get approval**: present the verified summary and obtain confirmation before applying changes to the main workspace.
 3. **Clean patch apply**: pre-check tracked diffs (`git -C <worktree_path> diff`) with `git apply --check`, apply via `git apply --3way` in the main repo, copy only in-scope untracked files (excluding build/cache artifacts), and re-run verification checks in the main workspace.
-4. **Cleanup**: prune the temporary worktree via `git worktree remove` + `git worktree prune` once main-workspace verification is **green**.
+4. **Cleanup**: prune the temporary worktree via Guardrail 4 once main-workspace verification is **green**.
 
-**Done when** tracked diffs and in-scope untracked files are applied cleanly, main-workspace verification is **green**, and the temporary worktree is pruned.
+**Done when** tracked diffs and in-scope untracked files are applied cleanly, main-workspace verification is **green**, and the temporary worktree is pruned via Guardrail 4.
 
 ## Tier 2: Multi-Wave DAG (Local Integration Branch)
 
@@ -26,7 +26,7 @@ Use for complex specs where later waves depend on earlier waves being present in
 
 ### 1. Plan the DAG & get one upfront approval
 
-Decompose the spec into a task DAG with explicit dependencies and wave **frontiers** (only currently unblocked subtasks). Request **one upfront confirmation** (or accept an explicit user instruction) to create a dedicated **local integration branch** (e.g., `codex/<task>` off `main`, preserving unrelated uncommitted edits) and run waves automatically on it.
+Decompose the spec into a task DAG with explicit dependencies and wave **frontiers** (only currently unblocked subtasks). Request **one upfront confirmation** (or accept an explicit user instruction) to create a dedicated local integration branch (e.g., `codex/<task>` off `main`, preserving unrelated uncommitted edits) and run waves automatically on it.
 
 **Done when** the user approves the integration branch and auto-flow (before any wave launches).
 
@@ -42,10 +42,10 @@ For each wave:
 ### 3. Single review pass, consolidated fix & cleanup
 
 1. Run one **fresh** `read-only` review ([`review.md`](review.md)) across the full integration branch diff.
-2. Consolidate all verified findings into a single **fresh thread** (or fix directly in the host agent), re-run all checks, confirm the deliverable branch diff aligns with what was reviewed, and run the targeted fix-diff re-review from [`review.md`](review.md) if fixes touched auth/permission boundaries, concurrency/sync, state machines, or structural refactors.
-3. Prune all temporary task worktrees via `git worktree remove` + `git worktree prune`.
+2. Consolidate all verified findings into a single **fresh thread** (or fix directly in the host agent), re-run all checks, confirm no unreviewed out-of-scope edits exist beyond those verified fixes, and run the targeted fix-diff re-review from [`review.md`](review.md) for any **high-risk fixes**.
+3. Prune all temporary task worktrees via Guardrail 4.
 
-**Done when** review findings are verified and fixed (with targeted fix-diff re-review where triggered), the reviewed scope matches the final branch diff, all checks are **green**, and temporary worktrees are pruned.
+**Done when** review findings are verified and fixed with no unreviewed out-of-scope edits (and **high-risk fixes** pass fix-diff re-review), all checks are **green**, and temporary worktrees are pruned via Guardrail 4.
 
 ### 4. Hard stop boundary
 

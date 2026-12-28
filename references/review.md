@@ -12,19 +12,19 @@ Pick the mode matching the change's risk:
 ## Setup, Prompt & Dispatch Delta
 
 1. **Setup**: lock exact scope (`git diff <base>...HEAD`, commit SHA, or explicit file list), spec/invariants to check against, review mode, and focus areas.
-2. **Prompt**: write using **sparse pointers** naming the scope, invariants, chosen mode, and calibration bar — require every finding to cite concrete trigger and impact, calibrate `confidence` (`high`/`medium`/`low`) honestly, and return an empty `findings` array when no real defect exists (rather than inventing low-value nitpicks).
+2. **Prompt**: write using **sparse pointers** naming the scope, invariants, chosen mode, and calibration bar — require every finding to cite concrete trigger and impact, anchor `confidence` (`high` = verified execution path, `medium` = plausible unexecuted path, `low` = inferential/uncertain), and return `findings: []` when no real defect exists.
 3. **Dispatch flags**: add `--mode read-only --receipt review` to `codex_run.py start`. This binds `schemas/review-receipt.json`, saves validated JSON to `receipt.json`, and runs a zero-token path/line grounding pre-check (`grounding_warnings`).
 
 **Done when** the review prompt carries exact scope, mode, and calibration bar, and launches via `start --mode read-only --receipt review`.
 
-## Exhaustive Finding Verification (Step 4)
+## Exhaustive Finding Verification (Steps 4–5)
 
 Treat every entry in `receipt.json` (`findings[]`) as a **claim, not proof**:
 
-1. Confirm the reviewed baseline/scope still matches the current deliverable diff (flag or re-check any commits or edits that landed after the review started) and triage any `grounding_warnings` (missing paths or out-of-range `line`/`end_line`) first.
-2. Open the cited `file` and surrounding context for **every** finding (ordered `critical` → `low`, `high` → `low` confidence) and verify whether the defect exists in the current code. If a `critical`/`high` finding stays ambiguous under static reading and is cheaply reproducible, run a minimal reproduction check before accepting or dismissing it.
-3. Exclude unverified findings or misread lines from the actionable list; keep a one-line dismissal reason for every excluded `critical`/`high` finding (and note briefly if all candidates turned out false).
-4. After applying fixes for verified findings, run one lightweight `read-only` re-review on the **fix diff** only when the fix touches auth/permission boundaries, concurrency/sync, state machines, or structural refactors.
-5. In Step 5's **outcome-only reply**, present verified findings ordered by severity (`critical` → `low`) with verified file/line references, impact, recommended fix, any real `residual_risks`, and a brief list of excluded `critical`/`high` findings with their dismissal reasons.
+1. Confirm the reviewed baseline/scope matches the deliverable diff before verification (flag or re-check any unreviewed edits that landed after the review started) and triage any `grounding_warnings` (missing paths or out-of-range `line`/`end_line`) first.
+2. Open the cited `file` and surrounding context for **every** finding (ordered `critical` → `low`, `high` → `low` confidence) and verify whether the defect exists in the current code. If a `critical`/`high` finding stays ambiguous under static reading and is cheaply reproducible, run a minimal PoC/reproduction check before accepting or dismissing it.
+3. Exclude unverified findings or misread lines from the actionable list; keep a one-line dismissal rationale for every excluded `critical`/`high` finding (and note briefly if all candidates turned out false).
+4. After applying fixes for verified findings, run one lightweight `read-only` re-review on the **fix diff** for **high-risk fixes** (fixes touching auth/permission boundaries, concurrency/sync, state machines, or structural refactors).
+5. In Step 5's **outcome-only reply**, present verified findings ordered by severity (`critical` → `low`) with verified file/line references, impact, recommended fix, any real `residual_risks`, and a brief list of excluded `critical`/`high` findings with their dismissal rationales.
 
-**Done when** the reviewed baseline matches the deliverable diff, every finding in `receipt.json` is verified against source files (with targeted reproduction or fix-diff re-review where triggered), and the **outcome-only reply** reports verified defects plus any excluded `critical`/`high` rationales.
+**Done when** every finding in `receipt.json` is verified against source files (with targeted reproduction where ambiguous), no unreviewed out-of-scope edits exist beyond verified fixes, any **high-risk fixes** pass a targeted fix-diff re-review, and the **outcome-only reply** reports verified defects plus any excluded `critical`/`high` rationales.

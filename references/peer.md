@@ -6,9 +6,9 @@ Branch delta for equal-footing second-model collaboration: joint architectural d
 
 Work **blind** on the first pass so neither model anchors the other:
 
-1. **Record the host's independent position**: write the host agent's own brief initial assessment to `<scratch>/<task>_host_draft.md` before reading Codex's reply.
-2. **Write the blind prompt**: give Codex only the user's raw goal, context, stated constraints, **sparse pointers** to every file in scope (exact absolute paths when files span directories), and an explicit invitation to analyze independently, challenge premises, surface blind spots, and name concrete trade-offs — keeping the host's draft conclusions strictly out of the prompt.
-3. **Dispatch flags**: add `--mode read-only` to `codex_run.py start` for freeform Markdown output. Keep default thread persistence so cross-examination `resume` remains available; add `--ephemeral` only for quick one-shot queries that will need no follow-up.
+1. **Record the host's independent position**: write the host agent's own brief initial assessment to `<scratch>/<task>_host_draft.md` before drafting the blind prompt.
+2. **Write the blind prompt**: give Codex only the user's raw goal, context, stated constraints, **sparse pointers** (absolute paths when files span directories) to every file in scope, and an explicit invitation to analyze independently, challenge premises, surface blind spots, and name concrete trade-offs — keeping the host's draft conclusions strictly out of the prompt.
+3. **Dispatch flags**: add `--mode read-only` to `codex_run.py start` for freeform Markdown output (omit `--receipt`). Keep default thread persistence so cross-examination `resume` remains available; add `--ephemeral` only for quick one-shot queries needing no follow-up.
 
 **Done when** the host's independent draft is saved in scratch, the Codex prompt conveys full problem context and **sparse pointers** with zero draft conclusions, and the run launches via `start --mode read-only`.
 
@@ -17,8 +17,8 @@ Work **blind** on the first pass so neither model anchors the other:
 Compare Codex's independent reply against `<task>_host_draft.md`:
 
 - **Aligned or complementary**: proceed directly to Step 3 synthesis.
-- **Substantive disagreement or tension**: run **at most one** `resume` turn on the same `thread_id` sharing the host agent's contrasting position and rationale; ask Codex to steelman/rebut with concrete evidence, explicitly state **which new evidence changed its judgment and which did not (with rationale)**, and revise only where evidence outweighs its view.
-- **New option surfaced in round 2**: keep the 1-round cap — surface the newly proposed option and open questions in Step 3 so the user decides whether to run an extra round.
+- **Substantive disagreement or tension**: run one `resume` turn on the same `thread_id` sharing the host agent's contrasting position and rationale; ask Codex to steelman/rebut with concrete evidence, explicitly state **which new evidence changed its judgment and which did not (with rationale)**, and revise only where evidence outweighs its view.
+- **New option surfaced in round 2**: surface the newly proposed option and open questions in Step 3 so the user decides whether to run an extra round.
 
 **Done when** alignment is confirmed or the single cross-examination round completes.
 
@@ -30,4 +30,4 @@ Compare Codex's independent reply against `<task>_host_draft.md`:
    - **Divergences & trade-offs**: genuine disagreements preserved intact with each side's rationale.
    - **Recommendation & decisions**: concrete next options (including any new round-2 option or decision on running an extra round) requiring the user's call.
 
-**Done when** factual premises (both divergent and shared) are verified or explicitly marked uncertain, any substantive divergence was tested (at most 1 `resume` round) and preserved transparently, and the **outcome-only reply** presents clear options for the user.
+**Done when** factual premises (both divergent and shared) are verified or explicitly marked uncertain, any substantive divergence was tested and preserved transparently, and the **outcome-only reply** presents clear options for the user.

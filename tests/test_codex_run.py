@@ -144,9 +144,38 @@ class SchemaAndGroundingTests(unittest.TestCase):
         self.assertIn("missing required property 'confidence'", joined)
         self.assertIn("$.findings[0].line", joined)
 
+    def test_validate_json_schema_numeric_bounds(self) -> None:
+        schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["score", "ratio"],
+            "properties": {
+                "score": {"type": "integer", "minimum": 0, "maximum": 100},
+                "ratio": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+            },
+        }
+        self.assertEqual(codex_run.validate_json_schema({"score": 0, "ratio": 0.5}, schema), [])
+        self.assertEqual(codex_run.validate_json_schema({"score": 100, "ratio": 0.99}, schema), [])
+
+        low_errs = "\n".join(codex_run.validate_json_schema({"score": -1, "ratio": 0}, schema))
+        self.assertIn("$.score: value -1 < minimum 0", low_errs)
+        self.assertIn("$.ratio: value 0 <= exclusiveMinimum 0", low_errs)
+
+        high_errs = "\n".join(codex_run.validate_json_schema({"score": 101, "ratio": 1}, schema))
+        self.assertIn("$.score: value 101 > maximum 100", high_errs)
+        self.assertIn("$.ratio: value 1 >= exclusiveMaximum 1", high_errs)
+
+        bool_errs = "\n".join(codex_run.validate_json_schema({"score": True, "ratio": False}, schema))
+        self.assertIn("$.score: expected type 'integer'", bool_errs)
+        self.assertIn("$.ratio: expected type 'number'", bool_errs)
+
     def test_extract_receipt_json_raw_and_fenced(self) -> None:
         self.assertEqual(codex_run.extract_receipt_json('{"a": 1}'), {"a": 1})
         self.assertEqual(codex_run.extract_receipt_json('```json\n{"a": 2}\n```'), {"a": 2})
+        self.assertEqual(
+            codex_run.extract_receipt_json('Summary preamble.\n\n```json\n{"a": 3}\n```'),
+            {"a": 3},
+        )
         self.assertIsNone(codex_run.extract_receipt_json("plain text report"))
 
     def test_ground_review_receipt_detects_hallucinations_and_allows_deleted_at_head(self) -> None:
