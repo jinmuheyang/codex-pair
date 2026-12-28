@@ -33,10 +33,13 @@ from codex_pair.common import (  # noqa: E402
     DEFAULT_RUNS_ROOT,
     DEFAULT_TIMEOUT_SECONDS,
     DEFAULT_WORKTREES_ROOT,
+    PROVIDER,
     RECEIPT_PRESETS,
     SCHEMAS_DIR,
     SKILL_ROOT,
     _read_json_safe,
+    build_child_env,
+    check_recursion_guard,
     find_codex_bin,
     find_latest_run_dir,
     load_prompt,
@@ -94,11 +97,14 @@ __all__ = [
     "DEFAULT_WORKTREES_ROOT",
     "HEADLESS_BLOCKED_MCP_SERVERS",
     "HEADLESS_BLOCKED_PLUGIN_NAMES",
+    "PROVIDER",
     "RECEIPT_PRESETS",
     "SCHEMAS_DIR",
     "SKILL_ROOT",
     "_read_json_safe",
+    "build_child_env",
     "build_command",
+    "check_recursion_guard",
     "collect_git_diff_summary",
     "collect_run_summary",
     "create_managed_worktree",
@@ -235,6 +241,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                 "Opt-in: allow Codex to inherit desktop GUI / browser-control plugins and MCP servers "
                 "(disabled by default for headless isolation)."
             ),
+        )
+        sub.add_argument(
+            "--allow-nested",
+            action="store_true",
+            help="Opt-in: bypass PAIR_CALL_STACK / PAIR_MAX_DEPTH recursion guard.",
         )
         sub.add_argument(
             "--ephemeral",

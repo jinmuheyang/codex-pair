@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .common import (
+    PROVIDER,
     _popen_process_group_kwargs,
     _prepare_popen_command,
     _terminate_process_group,
@@ -141,6 +142,7 @@ def run_exec_backend(
     report_path: Path,
     live_path: Path,
     *,
+    child_env: dict[str, str] | None = None,
     live_extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     state: dict[str, Any] = {
@@ -182,12 +184,14 @@ def run_exec_backend(
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=stderr_f,
+            env=child_env,
             **_popen_process_group_kwargs(),
         )
         assert proc.stdin is not None
         assert proc.stdout is not None
 
         live_payload: dict[str, Any] = {
+            "provider": PROVIDER,
             "pid": proc.pid,
             "wrapper_pid": os.getpid(),
             "action": args.action,

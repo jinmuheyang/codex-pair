@@ -1856,5 +1856,90 @@ class WindowsCompatTests(unittest.TestCase):
             self.assertEqual(cp_common.load_prompt(None, None, allow_empty_dry_run=True), "<dry-run>")
 
 
+class CrossHostAndRecursionTests(unittest.TestCase):
+    def test_recursion_guard_and_env_root_overrides(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PAIR_CALL_STACK", None)
+            os.environ.pop("PAIR_MAX_DEPTH", None)
+            self.assertEqual(codex_run.check_recursion_guard("codex"), ["codex"])
+
+        with mock.patch.dict(os.environ, {"PAIR_CALL_STACK": "agy:codex"}):
+            with self.assertRaises(RuntimeError):
+                codex_run.check_recursion_guard("codex")
+            self.assertEqual(
+                codex_run.check_recursion_guard("codex", allow_nested=True),
+                ["agy", "codex", "codex"],
+            )
+
+        with mock.patch.dict(os.environ, {"PAIR_CALL_STACK": "claude", "PAIR_MAX_DEPTH": "1"}):
+            with self.assertRaises(RuntimeError):
+                codex_run.check_recursion_guard("codex")
+
+        with mock.patch.dict(os.environ, {"PAIR_CALL_STACK": "claude", "PAIR_MAX_DEPTH": "2"}):
+            self.assertEqual(codex_run.check_recursion_guard("codex"), ["claude", "codex"])
+
+        with mock.patch.dict(os.environ, {"CODEX_PAIR_RUNS_ROOT": "relative/codex-runs"}):
+            resolved = cp_common._env_path_or_default("CODEX_PAIR_RUNS_ROOT", Path("/fallback"))
+            self.assertTrue(resolved.is_absolute())
+            self.assertTrue(str(resolved).endswith(os.path.join("relative", "codex-runs")))
+
+    def test_recursion_guard_blocks_cli_start_end_to_end(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_bin = Path(tmp) / "fake_codex.py"
+            fake_bin.write_text(f"#!{sys.executable}\nraise SystemExit(0)\n", encoding="utf-8")
+            os.chmod(fake_bin, 0o755)
+            with mock.patch.dict(os.environ, {"PAIR_CALL_STACK": "codex"}):
+                buf_out = io.StringIO()
+                buf_err = io.StringIO()
+                with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                    rc = codex_run.main(
+                        [
+                            "start",
+                            "--cwd",
+                            tmp,
+                            "--codex-bin",
+                            str(fake_bin),
+                            "--prompt",
+                            "hi",
+                            "--dry-run",
+                        ]
+                    )
+                self.assertEqual(rc, 2)
+                self.assertIn("PAIR_CALL_STACK", buf_err.getvalue())
+
+                buf_out2 = io.StringIO()
+                buf_err2 = io.StringIO()
+                with contextlib.redirect_stdout(buf_out2), contextlib.redirect_stderr(buf_err2):
+                    rc2 = codex_run.main(
+                        [
+                            "start",
+                            "--cwd",
+                            tmp,
+                            "--codex-bin",
+                            str(fake_bin),
+                            "--prompt",
+                            "hi",
+                            "--allow-nested",
+                            "--dry-run",
+                        ]
+                    )
+                self.assertEqual(rc2, 0)
+
+    def test_windows_cmd_shim_escapes_unspaced_metacharacters_and_extracts_preamble_fenced_json(self) -> None:
+        for raw, meta in (("foo&calc.exe", "&"), ("a|b", "|"), ("a>out", ">"), ("a<in", "<"), ("(echo)", "(")):
+            quoted = cp_common._quote_windows_cmd_arg(raw)
+            self.assertIn(f"^^^{meta}", quoted)
+
+        preamble_report = (
+            "Status: Done reviewing.\n\n"
+            "```json\n"
+            '{"mode": "adversarial", "verdict": "approve", "summary": "ok", "findings": [], "checked_files": [], "residual_risks": []}\n'
+            "```\n"
+        )
+        parsed = codex_run.extract_receipt_json(preamble_report)
+        self.assertIsInstance(parsed, dict)
+        self.assertEqual(parsed["verdict"], "approve")
+
+
 if __name__ == "__main__":
     unittest.main()

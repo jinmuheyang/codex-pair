@@ -21,9 +21,10 @@ Pick the mode matching the change's risk:
 
 Treat every entry in `receipt.json` (`findings[]`) as a **claim, not proof**:
 
-1. Triage any `grounding_warnings` (missing paths or out-of-range `line`/`end_line`) first.
-2. Open the cited `file` and surrounding context for **every** finding (ordered `critical` → `low`, `high` → `low` confidence) and verify whether the defect exists in the current code.
-3. Exclude unverified findings or misread lines from the actionable list (note briefly if all candidates turned out false).
-4. In Step 5's **outcome-only reply**, present verified findings ordered by severity (`critical` → `low`) with verified file/line references, impact, recommended fix, and any real `residual_risks`.
+1. Confirm the reviewed baseline/scope still matches the current deliverable diff (flag or re-check any commits or edits that landed after the review started) and triage any `grounding_warnings` (missing paths or out-of-range `line`/`end_line`) first.
+2. Open the cited `file` and surrounding context for **every** finding (ordered `critical` → `low`, `high` → `low` confidence) and verify whether the defect exists in the current code. If a `critical`/`high` finding stays ambiguous under static reading and is cheaply reproducible, run a minimal reproduction check before accepting or dismissing it.
+3. Exclude unverified findings or misread lines from the actionable list; keep a one-line dismissal reason for every excluded `critical`/`high` finding (and note briefly if all candidates turned out false).
+4. After applying fixes for verified findings, run one lightweight `read-only` re-review on the **fix diff** only when the fix touches auth/permission boundaries, concurrency/sync, state machines, or structural refactors.
+5. In Step 5's **outcome-only reply**, present verified findings ordered by severity (`critical` → `low`) with verified file/line references, impact, recommended fix, any real `residual_risks`, and a brief list of excluded `critical`/`high` findings with their dismissal reasons.
 
-**Done when** every finding in `receipt.json` has been checked against source files and only verified defects enter the **outcome-only reply**.
+**Done when** the reviewed baseline matches the deliverable diff, every finding in `receipt.json` is verified against source files (with targeted reproduction or fix-diff re-review where triggered), and the **outcome-only reply** reports verified defects plus any excluded `critical`/`high` rationales.

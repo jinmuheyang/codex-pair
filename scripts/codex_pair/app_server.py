@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .common import (
+    PROVIDER,
     _one_line,
     _popen_process_group_kwargs,
     _prepare_popen_command,
@@ -79,6 +80,7 @@ def run_app_server_backend(
     schema_obj: dict[str, Any] | None,
     images: list[Path] | None = None,
     *,
+    child_env: dict[str, str] | None = None,
     live_extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     del job_id
@@ -154,6 +156,7 @@ def run_app_server_backend(
     def write_live(pid: int) -> None:
         with state_lock:
             payload: dict[str, Any] = {
+                "provider": PROVIDER,
                 "pid": pid,
                 "wrapper_pid": os.getpid(),
                 "action": args.action,
@@ -179,6 +182,7 @@ def run_app_server_backend(
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=stderr_f,
+            env=child_env,
             **_popen_process_group_kwargs(),
         )
         assert proc.stdin is not None

@@ -15,8 +15,11 @@ from .app_server import run_app_server_backend
 from .common import (
     DEFAULT_RUNS_ROOT,
     DEFAULT_WORKTREES_ROOT,
+    PROVIDER,
     _format_command_for_display,
     _write_json_atomic,
+    build_child_env,
+    check_recursion_guard,
     find_codex_bin,
     load_prompt,
     resolve_images,
@@ -63,6 +66,10 @@ def _validate_run_args(args: argparse.Namespace, cwd: Path) -> None:
 
 
 def run_codex(args: argparse.Namespace) -> int:
+    allow_nested = bool(getattr(args, "allow_nested", False))
+    new_stack = check_recursion_guard(PROVIDER, allow_nested=allow_nested)
+    child_env = build_child_env(new_stack)
+
     codex_bin = find_codex_bin(args.codex_bin)
     cwd = Path(args.cwd).expanduser().resolve()
     if not cwd.is_dir():
@@ -169,7 +176,7 @@ def run_codex(args: argparse.Namespace) -> int:
     run_dir = (
         Path(args.run_dir).expanduser().resolve()
         if args.run_dir
-        else (DEFAULT_RUNS_ROOT / f"{ts}-{job_id}")
+        else (DEFAULT_RUNS_ROOT.expanduser().resolve() / f"{ts}-{job_id}")
     )
     run_dir.mkdir(parents=True, exist_ok=True)
 
@@ -236,6 +243,7 @@ def run_codex(args: argparse.Namespace) -> int:
             live_path=live_path,
             schema_obj=schema_obj,
             images=images,
+            child_env=child_env,
             live_extra=live_extra,
         )
     else:
@@ -249,6 +257,7 @@ def run_codex(args: argparse.Namespace) -> int:
             stderr_path=stderr_path,
             report_path=report_path,
             live_path=live_path,
+            child_env=child_env,
             live_extra=live_extra,
         )
 
@@ -263,13 +272,15 @@ def run_codex(args: argparse.Namespace) -> int:
         diff_target = Path(worktree_path) if worktree_path else effective_cwd
         diff_summary = collect_git_diff_summary(diff_target, base_head=pre_head)
 
-    # Auto-clean an unused, completely clean managed worktree on immediate startup failure
+    # Auto-clean an unused, explicitly clean managed worktree on immediate startup failure
     if (
         worktree_managed
         and worktree_repo_root
         and worktree_path
         and status in ("network_error", "locked_by_desktop")
-        and (diff_summary is None or (not diff_summary["dirty"] and not diff_summary["head_changed"]))
+        and diff_summary is not None
+        and not diff_summary["dirty"]
+        and not diff_summary["head_changed"]
     ):
         worktree_cleaned = remove_managed_worktree(worktree_repo_root, worktree_path)
 
@@ -293,6 +304,7 @@ def run_codex(args: argparse.Namespace) -> int:
                 receipt_valid = False
 
     meta = {
+        "provider": PROVIDER,
         "action": args.action,
         "backend": args.backend,
         "status": status,

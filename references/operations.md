@@ -8,7 +8,7 @@ Use only when the user asks to check progress, redirect an active turn, or stop 
 
 - **Inspect progress**: `codex_run.py status`
 - **Redirect mid-turn**: `codex_run.py steer --message "..."` (supports `--message-file` and repeatable `--image`)
-- **Stop early**: `codex_run.py interrupt` — exits with code `5` while preserving `thread_id` and logs for `resume`.
+- **Stop early**: `codex_run.py interrupt` — sends a `turn/interrupt` request (the `interrupt` command itself returns `0` on success / `1` on failure; the original interrupted `start`/`resume`/`fork` process exits with code `5` while preserving `thread_id` and logs for `resume`).
 
 ## Session, Worktree & Archive Maintenance
 

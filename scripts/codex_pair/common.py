@@ -20,13 +20,23 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+PROVIDER = "codex"
 DEFAULT_MODE = "workspace-write"
 DEFAULT_BACKEND = "exec"
 DEFAULT_TIMEOUT_SECONDS = 21600  # 6 hours
 DEFAULT_IDLE_TIMEOUT_SECONDS = 0.0  # 0 = disabled
 DEFAULT_MAX_INLINE_BYTES = 45000
-DEFAULT_RUNS_ROOT = Path.home() / ".gemini" / "codex-pair-runs"
-DEFAULT_WORKTREES_ROOT = Path.home() / ".gemini" / "codex-pair-worktrees"
+
+
+def _env_path_or_default(env_var: str, default: Path) -> Path:
+    raw = os.environ.get(env_var, "").strip()
+    return Path(raw).expanduser().resolve() if raw else default.expanduser().resolve()
+
+
+DEFAULT_RUNS_ROOT = _env_path_or_default("CODEX_PAIR_RUNS_ROOT", Path.home() / ".gemini" / "codex-pair-runs")
+DEFAULT_WORKTREES_ROOT = _env_path_or_default(
+    "CODEX_PAIR_WORKTREES_ROOT", Path.home() / ".gemini" / "codex-pair-worktrees"
+)
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPT_ENTRYPOINT = Path(__file__).resolve().parent.parent / "codex_run.py"
@@ -337,8 +347,10 @@ def _quote_windows_cmd_arg(arg: str) -> str:
     if "\r" in arg or "\n" in arg or "\0" in arg:
         raise ValueError("Refusing to pass newline or NUL characters through a Windows .cmd/.bat shim.")
     crt = subprocess.list2cmdline([arg])
+    is_quoted = len(crt) >= 2 and crt[0] == '"' and crt[-1] == '"'
     if '"' not in arg and not any(ch in arg for ch in "%!^"):
-        return crt
+        if is_quoted or not any(ch in arg for ch in "&|<>()"):
+            return crt
     if '"' in arg and not any(ch in arg for ch in _CMD_UNSAFE_QUOTED_CHARS):
         return crt
     return _CMD_META_RE.sub(_escape_cmd_meta_twice, crt)
@@ -439,6 +451,36 @@ def validate_config_overrides(overrides: list[str] | None) -> list[str]:
             raise ValueError(f"Invalid --config override (empty key): {raw!r}")
         cleaned.append(item)
     return cleaned
+
+
+def check_recursion_guard(target: str = PROVIDER, *, allow_nested: bool = False) -> list[str]:
+    """Prevent accidental recursive agent-pair nesting via `PAIR_CALL_STACK` / `PAIR_MAX_DEPTH`."""
+    raw_stack = os.environ.get("PAIR_CALL_STACK", "")
+    stack = [part.strip() for part in raw_stack.split(":") if part.strip()]
+    if not allow_nested:
+        if target in stack:
+            raise RuntimeError(
+                f"Recursion guard blocked invoking '{target}': already in PAIR_CALL_STACK ({':'.join(stack)}). "
+                "Pass --allow-nested to override."
+            )
+        raw_depth = os.environ.get("PAIR_MAX_DEPTH", "").strip()
+        try:
+            max_depth = max(1, int(raw_depth)) if raw_depth else 1
+        except ValueError:
+            max_depth = 1
+        if len(stack) >= max_depth:
+            raise RuntimeError(
+                f"Recursion guard blocked invoking '{target}': PAIR_CALL_STACK ({':'.join(stack)}) "
+                f"reached PAIR_MAX_DEPTH={max_depth}. Pass --allow-nested to override."
+            )
+    return [*stack, target]
+
+
+def build_child_env(new_stack: list[str]) -> dict[str, str]:
+    """Return child process env with updated `PAIR_CALL_STACK`."""
+    env = dict(os.environ)
+    env["PAIR_CALL_STACK"] = ":".join(new_stack)
+    return env
 
 
 def truncate_utf8_bytes(text: str, max_bytes: int) -> str:

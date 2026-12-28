@@ -41,7 +41,7 @@ def resolve_output_schema(
 
 
 def extract_receipt_json(report_text: str) -> Any | None:
-    """Parse structured JSON receipt from final report text (raw or fenced)."""
+    """Parse structured JSON receipt from final report text (raw, fenced, or prose + trailing fenced block)."""
     text = report_text.strip()
     if not text:
         return None
@@ -49,12 +49,21 @@ def extract_receipt_json(report_text: str) -> Any | None:
         return json.loads(text)
     except json.JSONDecodeError:
         pass
-    m = re.match(r"^```(?:json)?\s*\n(.*?)\n```\s*$", text, re.S)
+    m = re.match(r"^```(?:json)?[ \t]*\r?\n(.*?)\r?\n```\s*$", text, re.DOTALL)
     if m:
         try:
             return json.loads(m.group(1).strip())
         except json.JSONDecodeError:
             return None
+    fenced_blocks = list(re.finditer(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", text, re.DOTALL))
+    for match in reversed(fenced_blocks):
+        candidate = match.group(1).strip()
+        if not candidate:
+            continue
+        try:
+            return json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
     return None
 
 

@@ -1,6 +1,6 @@
 # codex-pair
 
-Antigravity global skill for pairing with local OpenAI Codex CLI (`codex exec` / `resume` / `fork` and `app-server`) across both **Delegation** (heavy coding, test-guarded fix loops, code/diff audits, `--worktree` isolation, two-tier multi-wave workflows) and **Peer Collaboration** (unanchored joint design, doc/rule co-review, and cross-examined second opinions) with zero polling.
+Host-agnostic skill for pairing any orchestrator agent (Antigravity, Claude Code, or other shell-capable hosts) with local OpenAI Codex CLI (`codex exec` / `resume` / `fork` and `app-server`) across both **Delegation** (heavy coding, test-guarded fix loops, code/diff audits, `--worktree` isolation, two-tier multi-wave workflows) and **Peer Collaboration** (unanchored joint design, doc/rule co-review, and cross-examined second opinions) with zero polling.
 
 ## Highlights
 
@@ -22,17 +22,23 @@ Antigravity global skill for pairing with local OpenAI Codex CLI (`codex exec` /
 
 ## Installation
 
-Clone this repository directly into your global Antigravity skills directory:
+Clone this repository directly into your host's skills directory (or symlink from a shared clone):
 
 ```bash
+# Antigravity
 git clone https://github.com/jinmuheyang/codex-pair.git ~/.gemini/config/skills/codex-pair
+
+# Claude Code
+git clone https://github.com/jinmuheyang/codex-pair.git ~/.claude/skills/codex-pair
 ```
+
+Set `CODEX_PAIR_RUNS_ROOT` / `CODEX_PAIR_WORKTREES_ROOT` if you prefer storing run archives outside the default `~/.gemini/codex-pair-*` paths. Built-in `PAIR_CALL_STACK` guard blocks accidental Codex-in-Codex nesting unless `--allow-nested` is passed explicitly.
 
 Verify CLI discovery and flags with a dry run, and run the offline unit test suite:
 
 ```bash
-~/.gemini/config/skills/codex-pair/scripts/codex_run.py start --cwd /tmp --dry-run
-python3 -m unittest discover -s ~/.gemini/config/skills/codex-pair/tests -v
+<skill_dir>/scripts/codex_run.py start --cwd /tmp --dry-run
+python3 -m unittest discover -s <skill_dir>/tests -v
 ```
 
 ## Repository Structure

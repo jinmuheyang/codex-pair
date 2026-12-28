@@ -1,6 +1,6 @@
 # Worktree & Multi-Wave Orchestration
 
-Branch delta for `--worktree` tasks and multi-wave dependent subtasks. All Git inspection, merging, committing, and cleanup stay in Antigravity.
+Branch delta for `--worktree` tasks and multi-wave dependent subtasks. All Git inspection, merging, committing, and cleanup stay in the host agent.
 
 ## Worktree Guardrails
 
@@ -42,10 +42,10 @@ For each wave:
 ### 3. Single review pass, consolidated fix & cleanup
 
 1. Run one **fresh** `read-only` review ([`review.md`](review.md)) across the full integration branch diff.
-2. Consolidate all verified findings into a single **fresh thread** (or fix directly in Antigravity) and re-run all checks.
+2. Consolidate all verified findings into a single **fresh thread** (or fix directly in the host agent), re-run all checks, confirm the deliverable branch diff aligns with what was reviewed, and run the targeted fix-diff re-review from [`review.md`](review.md) if fixes touched auth/permission boundaries, concurrency/sync, state machines, or structural refactors.
 3. Prune all temporary task worktrees via `git worktree remove` + `git worktree prune`.
 
-**Done when** review findings are verified and fixed, all checks are **green**, and temporary worktrees are pruned.
+**Done when** review findings are verified and fixed (with targeted fix-diff re-review where triggered), the reviewed scope matches the final branch diff, all checks are **green**, and temporary worktrees are pruned.
 
 ### 4. Hard stop boundary
 
