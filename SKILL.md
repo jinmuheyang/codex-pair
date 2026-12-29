@@ -1,8 +1,7 @@
 ---
 name: codex-pair
 description: >-
-  Codex CLI: heavy coding, test-guarded fix loops, read-only code/diff review,
-  parallel worktrees, or blind peer design/co-review. Use when targeting Codex.
+  Codex CLI: heavy coding, test-guarded fix loops, read-only code/diff review, parallel worktrees, or blind peer design/co-review. Use when targeting Codex.
 ---
 
 # Codex Pair
@@ -40,7 +39,7 @@ Inspect target code or source files directly in the host agent first:
 
 ### 2. Write the prompt file
 
-Write a self-contained prompt to the host's scratch directory (e.g., `<Artifact Directory Path>/scratch/<task>_prompt.md` on Antigravity, or `/tmp/codex-pair-prompts/<task>_prompt.md` on Claude Code / other hosts) using **sparse pointers** (exact file paths, line ranges, spec notes, commit SHAs) so Codex reads source files directly. For coding/fix tasks, separate confirmed constraints from open assumptions and instruct Codex to stop and report `blocked` (listing specific questions in `open_issues` when using `--receipt task`) on any undefined constraint that changes direction.
+Write a self-contained prompt to the host's scratch directory (e.g., `<Artifact Directory Path>/scratch/<task>_prompt.md` on Antigravity, or `/tmp/codex-pair-prompts/<task>_prompt.md` on other hosts) using **sparse pointers** (exact file paths, line ranges, spec notes, commit SHAs) so Codex reads source files directly. For coding/fix tasks, separate confirmed constraints from open assumptions and instruct Codex to stop and report `blocked` (listing specific questions in `open_issues` when using `--receipt task`) on any undefined constraint that changes direction.
 
 **Done when** the prompt file is written with the complete **blueprint** (including the `blocked` stop rule for coding/fixes), review scope, or **blind** peer framing via **sparse pointers**.
 

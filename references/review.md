@@ -12,7 +12,7 @@ Pick the mode matching the change's risk:
 ## Setup, Prompt & Dispatch Delta
 
 1. **Setup**: lock exact scope (`git diff <base>...HEAD`, commit SHA, or explicit file list), spec/invariants to check against, review mode, and focus areas.
-2. **Prompt**: write using **sparse pointers** naming the scope, invariants, chosen mode, and calibration bar — require every finding to cite concrete trigger and impact, anchor `confidence` (`high` = verified execution path, `medium` = plausible unexecuted path, `low` = inferential/uncertain), and return `findings: []` when no real defect exists.
+2. **Prompt**: write using **sparse pointers** naming the scope, invariants, chosen mode, and calibration bar — require every finding to cite concrete trigger and impact, anchor `confidence` (`high` = verified execution path, `medium` = plausible unexecuted path, `low` = inferential/uncertain), and return `findings: []` when no real defect exists. For multi-directory or large-doc reviews, instruct Codex to use targeted search (`Grep`/`rg`) and bounded line-range reads rather than loading entire large files into context (preventing compaction loops).
 3. **Dispatch flags**: add `--mode read-only --receipt review` to `codex_run.py start`. This binds `schemas/review-receipt.json`, saves validated JSON to `receipt.json`, and runs a zero-token path/line grounding pre-check (`grounding_warnings`).
 
 **Done when** the review prompt carries exact scope, mode, and calibration bar, and launches via `start --mode read-only --receipt review`.

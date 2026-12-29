@@ -9,12 +9,10 @@ import os
 import subprocess
 import threading
 import time
-import uuid
 from pathlib import Path
 from typing import Any
 
-from .common import (
-    PROVIDER,
+from pair_core.common import (
     _one_line,
     _popen_process_group_kwargs,
     _prepare_popen_command,
@@ -23,13 +21,19 @@ from .common import (
     _signal_process_group_graceful,
     _terminate_process_group,
     _write_json_atomic,
+    send_control_command,
     tail_text,
 )
+from pair_core.contract import ExitCode
+
+from .config import PROVIDER, is_active_writer_locked
 from .events import (
     extract_last_message_from_events,
     extract_thread_id,
     launch_watch_terminal,
 )
+
+__all__ = ["RpcError", "run_app_server_backend", "send_control_command"]
 
 
 class RpcError(RuntimeError):
@@ -39,31 +43,6 @@ class RpcError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.data = data
-
-
-def send_control_command(control_dir: Path, payload: dict[str, Any], timeout: float = 15.0) -> dict[str, Any]:
-    req_id = uuid.uuid4().hex
-    req_path = control_dir / f"req-{req_id}.json"
-    resp_path = control_dir / f"resp-{req_id}.json"
-    _write_json_atomic(req_path, {"id": req_id, **payload})
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if resp_path.exists():
-            data = _read_json_safe(resp_path)
-            try:
-                resp_path.unlink()
-            except OSError:
-                pass
-            if data is None:
-                raise RuntimeError(f"Malformed control response in {resp_path}")
-            return data
-        time.sleep(0.05)
-    try:
-        if req_path.exists():
-            req_path.unlink()
-    except OSError:
-        pass
-    raise TimeoutError(f"Timed out waiting for control response in {control_dir}")
 
 
 def run_app_server_backend(
@@ -82,6 +61,8 @@ def run_app_server_backend(
     *,
     child_env: dict[str, str] | None = None,
     live_extra: dict[str, Any] | None = None,
+    entrypoint: Path | None = None,
+    prefix_args: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     del job_id
     start_wall = time.time()
@@ -162,10 +143,12 @@ def run_app_server_backend(
                 "action": args.action,
                 "backend": "app-server",
                 "steerable": True,
+                "interruptible": True,
                 "control_dir": str(control_dir),
                 "mode": args.mode,
                 "cwd": str(cwd),
                 "thread_id": state["thread_id"],
+                "session_id": state["thread_id"],
                 "turn_id": state["turn_id"],
                 "steers_sent": state["steers_sent"],
                 "started_at": start_wall,
@@ -347,10 +330,11 @@ def run_app_server_backend(
                         err_info = err.get("codexErrorInfo")
                         with state_lock:
                             state["error_events"].append(params)
-                        msg_lower = (err_msg + " " + json.dumps(err_info, ensure_ascii=False)).lower()
-                        if "already has an active writer" in msg_lower:
+                        combined = err_msg + " " + json.dumps(err_info, ensure_ascii=False)
+                        if is_active_writer_locked(combined):
                             with state_lock:
                                 state["active_writer_locked"] = True
+                        msg_lower = combined.lower()
                         if not got_meaningful_event and any(
                             tok in msg_lower
                             for tok in ("httpconnectionfailed", "reconnecting", "waiting for network", "connection failed")
@@ -398,6 +382,7 @@ def run_app_server_backend(
                     with state_lock:
                         resp: dict[str, Any] = {
                             "ok": True,
+                            "provider": PROVIDER,
                             "running": not turn_done_event.is_set(),
                             "backend": "app-server",
                             "steerable": not turn_done_event.is_set(),
@@ -405,6 +390,7 @@ def run_app_server_backend(
                             "cwd": str(cwd),
                             "worktree_path": (live_extra or {}).get("worktree_path"),
                             "mode": args.mode,
+                            "session_id": state["thread_id"],
                             "thread_id": state["thread_id"],
                             "turn_id": state["turn_id"],
                             "turn_status": state["turn_status"],
@@ -463,6 +449,7 @@ def run_app_server_backend(
                             write_live(proc.pid)
                             resp = {
                                 "ok": True,
+                                "session_id": tid,
                                 "thread_id": tid,
                                 "turn_id": active_turn_id,
                                 "steers_sent": steers_sent,
@@ -490,7 +477,7 @@ def run_app_server_backend(
                                     "turn_id": turn_id,
                                 }
                             )
-                            resp = {"ok": True, "thread_id": tid, "turn_id": turn_id}
+                            resp = {"ok": True, "session_id": tid, "thread_id": tid, "turn_id": turn_id}
                         except RpcError as exc:
                             resp = {"ok": False, "error": str(exc)}
                 else:
@@ -546,7 +533,12 @@ def run_app_server_backend(
 
             write_live(proc.pid)
             if args.watch_terminal:
-                state["watch_script"] = launch_watch_terminal(run_dir, cwd)
+                state["watch_script"] = launch_watch_terminal(
+                    run_dir,
+                    cwd,
+                    entrypoint=entrypoint,
+                    prefix_args=prefix_args,
+                )
 
             # 1. Initialize handshake
             rpc_call(
@@ -555,7 +547,7 @@ def run_app_server_backend(
                     "clientInfo": {
                         "name": "codex-pair",
                         "title": "Codex Pair",
-                        "version": "2.1.0",
+                        "version": "3.0.0",
                     }
                 },
                 timeout=30.0,
@@ -725,7 +717,7 @@ def run_app_server_backend(
         except RpcError as exc:
             with state_lock:
                 state["error_events"].append({"type": "rpc_error", "code": exc.code, "message": str(exc)})
-                if "already has an active writer" in str(exc).lower():
+                if is_active_writer_locked(str(exc)):
                     state["active_writer_locked"] = True
         finally:
             stop_control_event.set()
@@ -755,31 +747,31 @@ def run_app_server_backend(
 
     err_tail = tail_text(stderr_path)
     with state_lock:
-        combined_err = (err_tail + "\n" + json.dumps(state["error_events"], ensure_ascii=False)).lower()
-        if "already has an active writer" in combined_err:
+        combined_err = err_tail + "\n" + json.dumps(state["error_events"], ensure_ascii=False)
+        if is_active_writer_locked(combined_err):
             state["active_writer_locked"] = True
 
         if state["network_aborted"]:
             state["status"] = "network_error"
-            state["exit_code"] = 3
+            state["exit_code"] = int(ExitCode.NETWORK_ERROR)
         elif state["idle_timed_out"]:
             state["status"] = "idle_timeout"
-            state["exit_code"] = 1
+            state["exit_code"] = int(ExitCode.ERROR)
         elif state["timed_out"]:
             state["status"] = "timeout"
-            state["exit_code"] = 1
+            state["exit_code"] = int(ExitCode.ERROR)
         elif state["active_writer_locked"]:
             state["status"] = "locked_by_desktop"
-            state["exit_code"] = 4
-        elif state["turn_status"] == "interrupted" or state["interrupted"]:
+            state["exit_code"] = int(ExitCode.LOCKED_BY_DESKTOP)
+        elif state["interrupt_requested"] and (state["turn_status"] == "interrupted" or state["interrupted"]):
             state["status"] = "interrupted"
-            state["exit_code"] = 5
+            state["exit_code"] = int(ExitCode.INTERRUPTED)
         elif state["turn_status"] == "completed":
             state["status"] = "ok"
-            state["exit_code"] = 0
+            state["exit_code"] = int(ExitCode.OK)
         else:
             state["status"] = "error"
-            state["exit_code"] = proc.returncode if proc.returncode not in (None, 0) else 1
+            state["exit_code"] = int(ExitCode.ERROR)
 
         report_text = state["last_agent_message"].strip()
         if not report_text and state["delta_buffers"]:

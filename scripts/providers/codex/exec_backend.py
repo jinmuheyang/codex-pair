@@ -12,14 +12,16 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .common import (
-    PROVIDER,
+from pair_core.common import (
     _popen_process_group_kwargs,
     _prepare_popen_command,
     _terminate_process_group,
     _write_json_atomic,
     tail_text,
 )
+from pair_core.contract import ExitCode
+
+from .config import PROVIDER, is_active_writer_locked
 from .events import (
     extract_last_message_from_events,
     extract_thread_id,
@@ -144,6 +146,8 @@ def run_exec_backend(
     *,
     child_env: dict[str, str] | None = None,
     live_extra: dict[str, Any] | None = None,
+    entrypoint: Path | None = None,
+    prefix_args: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     state: dict[str, Any] = {
         "thread_id": args.thread_id if args.action == "resume" else None,
@@ -197,10 +201,12 @@ def run_exec_backend(
             "action": args.action,
             "backend": "exec",
             "steerable": False,
+            "interruptible": False,
             "control_dir": None,
             "mode": args.mode,
             "cwd": str(cwd),
             "thread_id": state["thread_id"],
+            "session_id": state["thread_id"],
             "started_at": time.time(),
             "started_at_iso": dt.datetime.now().isoformat(timespec="seconds"),
         }
@@ -209,7 +215,12 @@ def run_exec_backend(
         _write_json_atomic(live_path, live_payload)
 
         if args.watch_terminal:
-            state["watch_script"] = launch_watch_terminal(run_dir, cwd)
+            state["watch_script"] = launch_watch_terminal(
+                run_dir,
+                cwd,
+                entrypoint=entrypoint,
+                prefix_args=prefix_args,
+            )
 
         try:
             proc.stdin.write(prompt_text.encode("utf-8"))
@@ -236,6 +247,7 @@ def run_exec_backend(
                         if tid:
                             state["thread_id"] = tid
                             live_payload["thread_id"] = tid
+                            live_payload["session_id"] = tid
                             _write_json_atomic(live_path, live_payload)
                     if isinstance(obj, dict):
                         if obj.get("usage") is not None:
@@ -324,24 +336,24 @@ def run_exec_backend(
         state["exit_code"] = exit_code
 
     err_tail = tail_text(stderr_path)
-    combined_err = (err_tail + "\n" + json.dumps(state["error_events"], ensure_ascii=False)).lower()
-    active_writer_locked = "already has an active writer" in combined_err
+    combined_err = err_tail + "\n" + json.dumps(state["error_events"], ensure_ascii=False)
+    active_writer_locked = is_active_writer_locked(combined_err)
     state["active_writer_locked"] = active_writer_locked
 
     if state["network_aborted"]:
         state["status"] = "network_error"
-        state["exit_code"] = 3
+        state["exit_code"] = int(ExitCode.NETWORK_ERROR)
     elif state["idle_timed_out"]:
         state["status"] = "idle_timeout"
-        state["exit_code"] = 1
+        state["exit_code"] = int(ExitCode.ERROR)
     elif state["timed_out"]:
         state["status"] = "timeout"
-        state["exit_code"] = 1
+        state["exit_code"] = int(ExitCode.ERROR)
     elif state["exit_code"] == 0:
         state["status"] = "ok"
     elif active_writer_locked:
         state["status"] = "locked_by_desktop"
-        state["exit_code"] = 4
+        state["exit_code"] = int(ExitCode.LOCKED_BY_DESKTOP)
     else:
         state["status"] = "error"
 

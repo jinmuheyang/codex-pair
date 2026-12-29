@@ -5,10 +5,10 @@ Host-agnostic skill for pairing any orchestrator agent (Antigravity, Claude Code
 ## Highlights
 
 - **Dual-mode collaboration**:
-  - **Delegation mode**: Antigravity handles exploration, architecture, blueprints, verification, and Git merging while dispatching well-specified heavy coding/migrations, test-guarded fix loops, independent or adversarial `read-only` code/diff reviews, and parallel `--worktree` tracks to Codex CLI.
+  - **Delegation mode**: Host agent handles exploration, architecture, blueprints, verification, and Git merging while dispatching well-specified heavy coding/migrations, test-guarded fix loops, independent or adversarial `read-only` code/diff reviews, and parallel `--worktree` tracks to Codex CLI.
   - **Peer mode**: Treats Codex as an equal second model for joint design, doc/rule co-review, and open-ended trade-offs — using **unanchored framing** (no pre-locked blueprint or conclusion leakage), freeform Markdown output (no bug-audit schema), an automatic max-1-round `resume` cross-examination when substantive divergences appear, and transparent consensus/divergence synthesis.
-- **Auto CLI discovery & flexible config**: Finds `codex` from `--codex-bin`, `CODEX_BIN`, `PATH`, `/Applications/ChatGPT.app`, `/Applications/Codex.app`, or Homebrew; inherits `~/.codex/config.toml` defaults (with a pure-stdlib TOML parser fallback for Python 3.9/3.10) while supporting `--model`, `--effort`, `--profile`, repeatable `-c/--config` overrides (with profile/override-aware network preflight), opt-in `--trust`, and multimodal `--image` attachments.
-- **Dual execution backends (`exec` & `app-server`) + wrapper-managed `--worktree` + `fork`**: Defaults to zero-polling `codex exec` (`start` / `resume` / `fork`), and optionally runs over `codex app-server --stdio` with a local atomic control channel for live mid-turn `status`, `steer` (with optional `--image`), and `interrupt`. Wrapper-managed detached Git worktrees (`~/.gemini/codex-pair-worktrees/`) work across **both** `exec` and `app-server` with zero concurrent path ambiguity, plus optional `--idle-timeout` silence hang protection.
+- **Auto CLI discovery & flexible config**: Finds `codex` from `--codex-bin`, `CODEX_BIN`, `PATH`, `/Applications/ChatGPT.app`, `/Applications/Codex.app`, Homebrew, or Windows install paths; inherits `~/.codex/config.toml` defaults (with a pure-stdlib TOML parser fallback for Python 3.9/3.10) while supporting `--model`, `--effort`, `--profile`, repeatable `-c/--config` overrides (with profile/override-aware network preflight), opt-in `--trust`, and multimodal `--image` attachments.
+- **Dual execution backends (`exec` & `app-server`) + wrapper-managed `--worktree` + `fork`**: Defaults to zero-polling `codex exec` (`start` / `resume` / `fork`; accepts both `--thread-id` and `--session-id` alias on `resume`/`fork`), and optionally runs over `codex app-server --stdio` with a local atomic control channel for live mid-turn `status`, `steer` (with optional `--image`), and `interrupt`. Wrapper-managed detached Git worktrees (`~/.cli-pair/worktrees/codex/`) work across **both** `exec` and `app-server` with zero concurrent path ambiguity, plus optional `--idle-timeout` silence hang protection.
 - **Schema-validated JSON receipts, review grounding & automatic diff summaries**: Supports `--receipt review` (code/diff audits) / `--receipt task` (or custom `--output-schema`) with stdlib JSON Schema validation (`receipt_valid` + `receipt_errors`), runs a zero-token file/line grounding pre-check on review findings (`grounding_warnings`), and prints an automatic `=== GIT DIFF SUMMARY ===` on write/worktree runs.
 - **Quiet, lock-safe & headless-isolated**: Disables configured desktop GUI / browser-control plugins and MCPs (`cua_repl`, `node_repl`, `browser`, `chrome`, `chrome-internal`, `chrome-dev`, `computer-use`, `unified-computer-use`, `record-and-replay`) per run by default (opt-in `--allow-desktop`) so background runs never hijack keyboard/mouse or foreground Chrome; keeps `watch` terminal popups opt-in (`--watch-terminal`), exposes `runs` (with normalized token usage), `worktrees` (lingering/dirty worktree audit), and `prune` for managing concurrent/archived runs, and detects desktop `active writer` lock collisions (`exit code 4`) during `resume` loops.
 - **Two-tier worktree orchestration**: Supports lightweight Tier 1 uncommitted worktree patches and Tier 2 DAG-scheduled multi-wave execution on a dedicated local integration branch.
@@ -16,7 +16,7 @@ Host-agnostic skill for pairing any orchestrator agent (Antigravity, Claude Code
 
 ## Requirements
 
-- **Python 3** (standard library only; no third-party pip packages required)
+- **Python 3.9+** (standard library only; no third-party pip packages required)
 - **OpenAI Codex CLI** installed locally (standalone `codex` or bundled inside `ChatGPT.app` / `Codex.app`) and signed in
 - **Git** (required only when using `--worktree` or Tier 2 branch orchestration)
 
@@ -32,7 +32,7 @@ git clone https://github.com/jinmuheyang/codex-pair.git ~/.gemini/config/skills/
 git clone https://github.com/jinmuheyang/codex-pair.git ~/.claude/skills/codex-pair
 ```
 
-Set `CODEX_PAIR_RUNS_ROOT` / `CODEX_PAIR_WORKTREES_ROOT` if you prefer storing run archives outside the default `~/.gemini/codex-pair-*` paths. Built-in `PAIR_CALL_STACK` guard blocks accidental Codex-in-Codex nesting unless `--allow-nested` is passed explicitly.
+Run archives and managed worktrees default to `~/.cli-pair/runs/codex` and `~/.cli-pair/worktrees/codex` (shared seamlessly with the unified `cli-pair` bundle). Override via CLI flags (`--runs-root` / `--worktrees-root`), provider env vars (`CODEX_PAIR_RUNS_ROOT` / `CODEX_PAIR_WORKTREES_ROOT`), unified env vars (`CLI_PAIR_RUNS_ROOT` / `CLI_PAIR_WORKTREES_ROOT`), or `CLI_PAIR_HOME`. Pre-existing legacy `~/.gemini/codex-pair-*` directories are never moved or deleted automatically. Built-in hop-1 host self-detection (`CODEX_SHELL` / `CODEX_THREAD_ID`) and `PAIR_CALL_STACK` guard block accidental Codex-in-Codex nesting unless `--allow-nested` is passed explicitly.
 
 Verify CLI discovery and flags with a dry run, and run the offline unit test suite:
 
@@ -52,5 +52,5 @@ python3 -m unittest discover -s <skill_dir>/tests -v
 - [schemas/task-receipt.json](./schemas/task-receipt.json) — Strict JSON Schema for structured coding/fix task receipts
 - [GUIDE.md](./GUIDE.md) — Practical usage guide (scenarios, defaults, pitfalls, and terminal quick reference in Chinese)
 - [scripts/codex_run.py](./scripts/codex_run.py) — Thin executable CLI entrypoint (`start`, `resume`, `fork`, `watch`, `status`, `steer`, `interrupt`, `runs`, `worktrees`, `prune`)
-- [scripts/codex_pair/](./scripts/codex_pair/) — Modular stdlib-only runtime package (`common.py`, `config.py`, `receipts.py`, `git_ops.py`, `events.py`, `exec_backend.py`, `app_server.py`, `runner.py`, `ops.py`)
-- [tests/test_codex_run.py](./tests/test_codex_run.py) — Stdlib-only offline regression test suite covering Python 3.9+ TOML fallback, backends, managed worktrees, diff summaries, review grounding, and idle timeouts
+- [scripts/pair_core/](./scripts/pair_core/) — Shared stdlib-only core library (`contract.py`, `common.py`, `git_ops.py`, `receipts.py`, `ops.py`, `watch.py`)
+- [scripts/providers/codex/](./scripts/providers/codex/) — Codex provider adapter (`adapter.py`, `config.py`, `events.py`, `exec_backend.py`, `app_server.py`, `runner.py`)

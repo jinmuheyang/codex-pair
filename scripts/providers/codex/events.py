@@ -1,25 +1,17 @@
-"""Event extraction, human-readable terminal formatting, and live zero-token `watch`."""
+"""Codex event extraction, terminal formatting, and watch delegation to `pair_core.watch`."""
 
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import json
-import os
-import shlex
-import subprocess
-import sys
-import time
 from pathlib import Path
 from typing import Any
 
-from .common import (
-    SCRIPT_ENTRYPOINT,
-    _one_line,
-    _pid_alive,
-    _read_json_safe,
-    find_latest_run_dir,
-)
+from pair_core.common import _one_line
+from pair_core.watch import launch_watch_terminal as _core_launch_watch_terminal
+from pair_core.watch import run_watch as _core_run_watch
+
+from .config import DEFAULT_BACKEND
 
 
 def extract_thread_id(obj: Any) -> str | None:
@@ -93,50 +85,23 @@ def extract_last_message_from_events(events_path: Path) -> str:
     return last_msg
 
 
-def normalize_usage_totals(usage: Any) -> dict[str, int] | None:
-    """Normalize exec or app-server usage payloads into {input, cached, output} ints."""
-    if not isinstance(usage, dict):
-        return None
-    src = usage.get("total") if isinstance(usage.get("total"), dict) else usage
-    in_t = src.get("input_tokens") if "input_tokens" in src else src.get("inputTokens")
-    cached_t = src.get("cached_input_tokens") if "cached_input_tokens" in src else src.get("cachedInputTokens")
-    out_t = src.get("output_tokens") if "output_tokens" in src else src.get("outputTokens")
-    result: dict[str, int] = {}
-    if isinstance(in_t, int) and not isinstance(in_t, bool):
-        result["input"] = in_t
-    if isinstance(cached_t, int) and not isinstance(cached_t, bool):
-        result["cached"] = cached_t
-    if isinstance(out_t, int) and not isinstance(out_t, bool):
-        result["output"] = out_t
+def normalize_usage_totals(usage: Any, total_cost_usd: float | None = None) -> dict[str, Any] | None:
+    """Normalize exec or app-server usage payloads into `{input, cached, output}` (plus optional `cost_usd`)."""
+    result: dict[str, Any] = {}
+    if isinstance(usage, dict):
+        src = usage.get("total") if isinstance(usage.get("total"), dict) else usage
+        in_t = src.get("input_tokens") if "input_tokens" in src else src.get("inputTokens")
+        cached_t = src.get("cached_input_tokens") if "cached_input_tokens" in src else src.get("cachedInputTokens")
+        out_t = src.get("output_tokens") if "output_tokens" in src else src.get("outputTokens")
+        if isinstance(in_t, int) and not isinstance(in_t, bool):
+            result["input"] = in_t
+        if isinstance(cached_t, int) and not isinstance(cached_t, bool):
+            result["cached"] = cached_t
+        if isinstance(out_t, int) and not isinstance(out_t, bool):
+            result["output"] = out_t
+    if isinstance(total_cost_usd, (int, float)) and not isinstance(total_cost_usd, bool):
+        result["cost_usd"] = float(total_cost_usd)
     return result or None
-
-
-def launch_watch_terminal(run_dir: Path, cwd: Path) -> Path | None:
-    """Create watch.command and launch macOS Terminal.app to tail live progress."""
-    if sys.platform != "darwin":
-        return None
-    watch_script = run_dir / "watch.command"
-    short_id = run_dir.name.rsplit("-", 1)[-1]
-    title = f"Codex Watch - {cwd.name or str(cwd)} [{short_id}]"
-    lines = [
-        "#!/bin/sh",
-        f"printf '\\033]0;%s\\007' {shlex.quote(title)}",
-        (
-            f"exec {shlex.quote(sys.executable)} {shlex.quote(str(SCRIPT_ENTRYPOINT.resolve()))} "
-            f"watch --run-dir {shlex.quote(str(run_dir))}"
-        ),
-    ]
-    watch_script.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    os.chmod(watch_script, 0o755)
-    try:
-        subprocess.Popen(
-            ["open", "-a", "Terminal", str(watch_script)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    except OSError:
-        return None
-    return watch_script
 
 
 def _format_exec_item(item: dict[str, Any], ts_label: str, *, completed: bool) -> tuple[str | None, str | None]:
@@ -188,7 +153,7 @@ def _format_exec_item(item: dict[str, Any], ts_label: str, *, completed: bool) -
 
 
 def format_event_line(obj: dict[str, Any], ts_label: str) -> tuple[str | None, str | None]:
-    """Translate an exec JSONL event or app-server JSON-RPC notification into a terminal line."""
+    """Translate a Codex exec JSONL event or app-server JSON-RPC notification into a terminal line."""
     etype = obj.get("type")
     if etype == "worker.steered":
         msg = str(obj.get("message") or "")
@@ -256,139 +221,30 @@ def format_event_line(obj: dict[str, Any], ts_label: str) -> tuple[str | None, s
     return None, None
 
 
+def launch_watch_terminal(
+    run_dir: Path,
+    cwd: Path,
+    *,
+    entrypoint: Path | None = None,
+    prefix_args: tuple[str, ...] = (),
+) -> Path | None:
+    """Create `watch.command` and launch macOS Terminal.app to tail live Codex progress."""
+    ep = entrypoint if entrypoint is not None else (Path(__file__).resolve().parent / "adapter.py")
+    return _core_launch_watch_terminal(
+        run_dir,
+        cwd,
+        display_name="Codex",
+        entrypoint=ep,
+        prefix_args=prefix_args,
+    )
+
+
 def run_watch(args: argparse.Namespace) -> int:
     """Monitor a Codex run directory in real time with zero LLM token cost."""
-    runs_root = Path(args.runs_root).expanduser().resolve()
-    run_dir = (
-        Path(args.run_dir).expanduser().resolve()
-        if args.run_dir
-        else find_latest_run_dir(runs_root)
+    return _core_run_watch(
+        args,
+        display_name="Codex",
+        default_backend=DEFAULT_BACKEND,
+        format_event_line=format_event_line,
+        session_key="thread_id",
     )
-    if not run_dir.is_dir():
-        raise FileNotFoundError(f"Run directory does not exist: {run_dir}")
-
-    events_path = run_dir / "events.jsonl"
-    live_path = run_dir / "live.json"
-    meta_path = run_dir / "meta.json"
-
-    live = _read_json_safe(live_path) or {}
-    meta = _read_json_safe(meta_path)
-
-    action = (meta or {}).get("action") or live.get("action") or "unknown"
-    backend = (meta or {}).get("backend") or live.get("backend") or "exec"
-    mode = (meta or {}).get("mode") or live.get("mode") or "unknown"
-    cwd = (meta or {}).get("cwd") or live.get("cwd") or "unknown"
-    initial_state = "DONE" if meta is not None else "RUNNING"
-
-    print("=== CODEX WATCH ===", flush=True)
-    print(f"run_dir: {run_dir}", flush=True)
-    print(f"action: {action} | backend: {backend} | mode: {mode} | status: {initial_state}", flush=True)
-    print(f"cwd: {cwd}", flush=True)
-    if (meta or {}).get("worktree_path") or live.get("worktree_path"):
-        print(f"worktree_path: {(meta or {}).get('worktree_path') or live.get('worktree_path')}", flush=True)
-    print("", flush=True)
-
-    offset = 0
-    wall_start = float(live.get("started_at") or time.time())
-    last_event_ts = time.monotonic()
-    last_hb_ts = time.monotonic()
-    current_step = "等待响应"
-    dead_grace_ticks = 0
-
-    def drain_events(*, allow_partial: bool) -> bool:
-        nonlocal offset, last_event_ts, last_hb_ts, current_step
-        if not events_path.exists():
-            return False
-        emitted = False
-        with events_path.open("rb") as f:
-            f.seek(offset)
-            while True:
-                raw_line = f.readline()
-                if not raw_line:
-                    break
-                if not raw_line.endswith(b"\n") and not allow_partial:
-                    break
-                offset = f.tell()
-                text = raw_line.decode("utf-8", errors="replace").strip()
-                if not text:
-                    continue
-                try:
-                    obj = json.loads(text)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(obj, dict):
-                    continue
-                ts_label = dt.datetime.now().strftime("%H:%M:%S")
-                formatted, step_hint = format_event_line(obj, ts_label)
-                if step_hint:
-                    current_step = step_hint
-                if formatted:
-                    print(formatted, flush=True)
-                    emitted = True
-                    last_event_ts = time.monotonic()
-                    last_hb_ts = last_event_ts
-        return emitted
-
-    def print_summary(meta_obj: dict[str, Any]) -> None:
-        print("", flush=True)
-        print("=== WATCH SUMMARY ===", flush=True)
-        print(f"status: {meta_obj.get('status')} (exit_code={meta_obj.get('exit_code')})", flush=True)
-        print(f"elapsed_seconds: {meta_obj.get('elapsed_seconds')}", flush=True)
-        if meta_obj.get("worktree_path"):
-            print(f"worktree_path: {meta_obj.get('worktree_path')}", flush=True)
-        if meta_obj.get("receipt_path"):
-            print(f"receipt_path: {meta_obj.get('receipt_path')}", flush=True)
-        if meta_obj.get("report_path"):
-            print(f"report_path: {meta_obj.get('report_path')}", flush=True)
-
-    try:
-        if args.no_follow:
-            drain_events(allow_partial=True)
-            meta = _read_json_safe(meta_path)
-            if meta is not None:
-                print_summary(meta)
-            return 0
-
-        while True:
-            meta = _read_json_safe(meta_path)
-            if meta is not None:
-                drain_events(allow_partial=True)
-                print_summary(meta)
-                return 0
-
-            emitted = drain_events(allow_partial=False)
-            live = _read_json_safe(live_path) or live
-            wrapper_pid = live.get("wrapper_pid")
-            if wrapper_pid is not None and not _pid_alive(wrapper_pid) and not emitted:
-                dead_grace_ticks += 1
-                if dead_grace_ticks >= 2:
-                    meta = _read_json_safe(meta_path)
-                    drain_events(allow_partial=True)
-                    if meta is not None:
-                        print_summary(meta)
-                    else:
-                        print("", flush=True)
-                        print("后台进程已结束（未检测到 meta.json）。", flush=True)
-                    return 0
-            else:
-                dead_grace_ticks = 0
-
-            now = time.monotonic()
-            if (
-                args.heartbeat > 0
-                and (now - last_event_ts) >= args.heartbeat
-                and (now - last_hb_ts) >= args.heartbeat
-            ):
-                ts_label = dt.datetime.now().strftime("%H:%M:%S")
-                waited = int(max(0, time.time() - wall_start))
-                idle = int(max(0, now - last_event_ts))
-                print(
-                    f"[{ts_label}] 💓 运行中... 已等待 {waited}s（距上次事件 {idle}s，当前: {current_step}）",
-                    flush=True,
-                )
-                last_hb_ts = now
-
-            time.sleep(0.4)
-    except KeyboardInterrupt:
-        print("\n已停止观察（后台 Codex 任务不受影响）。", flush=True)
-        return 0

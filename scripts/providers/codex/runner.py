@@ -1,4 +1,4 @@
-"""Top-level `start` / `resume` / `fork` run orchestration."""
+"""Top-level Codex `start` / `resume` / `fork` run orchestration."""
 
 from __future__ import annotations
 
@@ -11,37 +11,44 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .app_server import run_app_server_backend
-from .common import (
-    DEFAULT_RUNS_ROOT,
-    DEFAULT_WORKTREES_ROOT,
-    PROVIDER,
+from pair_core.common import (
     _format_command_for_display,
     _write_json_atomic,
     build_child_env,
     check_recursion_guard,
-    find_codex_bin,
     load_prompt,
     resolve_images,
+    resolve_provider_runs_root,
+    resolve_provider_worktrees_root,
     tail_text,
     truncate_utf8_bytes,
-    validate_config_overrides,
 )
-from .config import preflight_network_check, resolve_headless_desktop_overrides
-from .exec_backend import build_command, run_exec_backend
-from .git_ops import (
-    collect_git_diff_summary,
+from pair_core.contract import ExitCode, normalize_meta_fields, status_to_exit_code
+from pair_core.git_ops import (
     create_managed_worktree,
+    format_git_diff_summary,
     git_repo_root,
     git_rev_parse_head,
+    git_worktree_is_clean,
     remove_managed_worktree,
+    summarize_git_diff,
 )
-from .receipts import (
-    extract_receipt_json,
-    ground_review_receipt,
+from pair_core.receipts import (
+    ground_review_findings,
+    parse_json_payload,
     resolve_output_schema,
     validate_json_schema,
 )
+
+from .app_server import run_app_server_backend
+from .config import (
+    PROVIDER,
+    find_codex_bin,
+    preflight_network_check,
+    resolve_headless_desktop_overrides,
+    validate_config_overrides,
+)
+from .exec_backend import build_command, run_exec_backend
 
 
 def _validate_run_args(args: argparse.Namespace, cwd: Path) -> None:
@@ -65,7 +72,12 @@ def _validate_run_args(args: argparse.Namespace, cwd: Path) -> None:
             raise ValueError(f"--worktree requires at least one commit (HEAD) in Git repository: {repo_root}")
 
 
-def run_codex(args: argparse.Namespace) -> int:
+def run_execution(
+    args: argparse.Namespace,
+    *,
+    entrypoint: Path | None = None,
+    prefix_args: tuple[str, ...] = (),
+) -> int:
     allow_nested = bool(getattr(args, "allow_nested", False))
     new_stack = check_recursion_guard(PROVIDER, allow_nested=allow_nested)
     child_env = build_child_env(new_stack)
@@ -77,7 +89,7 @@ def run_codex(args: argparse.Namespace) -> int:
 
     _validate_run_args(args, cwd)
 
-    schema_path, schema_obj = resolve_output_schema(args.output_schema, args.receipt)
+    schema_path, schema_obj = resolve_output_schema(args.receipt, args.output_schema)
     images = resolve_images(getattr(args, "image", None))
     config_overrides = validate_config_overrides(getattr(args, "config", None))
     profile = getattr(args, "profile", None)
@@ -90,7 +102,8 @@ def run_codex(args: argparse.Namespace) -> int:
     )
     effective_config_overrides = [*desktop_isolation_overrides, *config_overrides]
     idle_timeout = float(getattr(args, "idle_timeout", 0.0) or 0.0)
-    worktrees_root = Path(getattr(args, "worktrees_root", None) or DEFAULT_WORKTREES_ROOT).expanduser().resolve()
+    runs_root = resolve_provider_runs_root(PROVIDER, explicit=getattr(args, "runs_root", None))
+    worktrees_root = resolve_provider_worktrees_root(PROVIDER, explicit=getattr(args, "worktrees_root", None))
 
     prompt_text = load_prompt(
         args.prompt,
@@ -102,12 +115,13 @@ def run_codex(args: argparse.Namespace) -> int:
 
     model_label = args.model or "default (~/.codex/config.toml)"
     effort_label = args.effort or "default"
+    prog = " ".join([entrypoint.name, *prefix_args]) if entrypoint else "codex_run.py"
 
     if args.dry_run:
         placeholder_report = (
             Path(args.run_dir).expanduser().resolve() / "report.md"
             if args.run_dir
-            else (DEFAULT_RUNS_ROOT / "<timestamp>-<job_id>" / "report.md")
+            else (runs_root / "<timestamp>-<job_id>" / "report.md")
         )
         planned_cwd = cwd
         planned_wt: str | None = None
@@ -158,25 +172,25 @@ def run_codex(args: argparse.Namespace) -> int:
         print(f"preflight: {'disabled' if args.no_preflight else 'enabled'}")
         print(f"watch_terminal: {'enabled (Terminal.app)' if args.watch_terminal else 'disabled'}")
         print(f"command: {_format_command_for_display(cmd)}")
-        return 0
+        return int(ExitCode.OK)
 
     if not args.no_preflight:
         ok, detail = preflight_network_check(profile=profile, config_overrides=effective_config_overrides)
         if not ok:
             print(
-                f"codex_run.py preflight failed: {detail}. "
+                f"{prog} preflight failed: {detail}. "
                 "Aborting before launching codex to prevent orphan threads or duplicate prompts. "
                 "Use --no-preflight to bypass.",
                 file=sys.stderr,
             )
-            return 3
+            return int(ExitCode.NETWORK_ERROR)
 
     ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     job_id = uuid.uuid4().hex[:8]
     run_dir = (
         Path(args.run_dir).expanduser().resolve()
         if args.run_dir
-        else (DEFAULT_RUNS_ROOT.expanduser().resolve() / f"{ts}-{job_id}")
+        else (runs_root / f"{ts}-{job_id}")
     )
     run_dir.mkdir(parents=True, exist_ok=True)
 
@@ -245,6 +259,8 @@ def run_codex(args: argparse.Namespace) -> int:
             images=images,
             child_env=child_env,
             live_extra=live_extra,
+            entrypoint=entrypoint,
+            prefix_args=prefix_args,
         )
     else:
         state = run_exec_backend(
@@ -259,18 +275,20 @@ def run_codex(args: argparse.Namespace) -> int:
             live_path=live_path,
             child_env=child_env,
             live_extra=live_extra,
+            entrypoint=entrypoint,
+            prefix_args=prefix_args,
         )
 
     elapsed = round(time.monotonic() - start_time, 2)
     status = state["status"]
-    exit_code = state["exit_code"]
+    exit_code = status_to_exit_code(status)
     report_text = state["report_text"]
     err_tail = tail_text(stderr_path)
 
     diff_summary: dict[str, Any] | None = None
     if args.mode != "read-only" or args.worktree:
         diff_target = Path(worktree_path) if worktree_path else effective_cwd
-        diff_summary = collect_git_diff_summary(diff_target, base_head=pre_head)
+        diff_summary = summarize_git_diff(diff_target, pre_head=pre_head)
 
     # Auto-clean an unused, explicitly clean managed worktree on immediate startup failure
     if (
@@ -278,9 +296,7 @@ def run_codex(args: argparse.Namespace) -> int:
         and worktree_repo_root
         and worktree_path
         and status in ("network_error", "locked_by_desktop")
-        and diff_summary is not None
-        and not diff_summary["dirty"]
-        and not diff_summary["head_changed"]
+        and git_worktree_is_clean(Path(worktree_path), expected_head=worktree_head)
     ):
         worktree_cleaned = remove_managed_worktree(worktree_repo_root, worktree_path)
 
@@ -289,73 +305,85 @@ def run_codex(args: argparse.Namespace) -> int:
     saved_receipt_path: str | None = None
     grounding: dict[str, Any] | None = None
     if schema_path is not None and schema_obj is not None:
-        parsed = extract_receipt_json(report_text)
+        parsed, parse_err = parse_json_payload(report_text)
         if parsed is None:
             receipt_valid = False
-            receipt_errors = ["Could not parse JSON from final report."]
+            receipt_errors = [parse_err or "Could not parse JSON from final report."]
         else:
             receipt_errors = validate_json_schema(parsed, schema_obj)
             if not receipt_errors:
                 receipt_path.write_text(json.dumps(parsed, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
                 receipt_valid = True
                 saved_receipt_path = str(receipt_path)
-                grounding = ground_review_receipt(parsed, effective_cwd)
+                if isinstance(parsed, dict) and isinstance(parsed.get("findings"), list):
+                    raw_grounding = ground_review_findings(parsed, effective_cwd)
+                    grounding = {
+                        "checked_findings": raw_grounding["checked_findings"],
+                        "deleted_in_tree": raw_grounding.get("deleted_in_tree", 0),
+                        "passed": len(raw_grounding["warnings"]) == 0,
+                        "warnings": raw_grounding["warnings"],
+                    }
             else:
                 receipt_valid = False
 
-    meta = {
-        "provider": PROVIDER,
-        "action": args.action,
-        "backend": args.backend,
-        "status": status,
-        "exit_code": exit_code,
-        "timed_out": state["timed_out"],
-        "idle_timed_out": state.get("idle_timed_out", False),
-        "idle_timeout_seconds": idle_timeout if idle_timeout > 0 else None,
-        "interrupted": state["interrupted"],
-        "network_aborted": state["network_aborted"],
-        "active_writer_locked": state["active_writer_locked"],
-        "codex_bin": codex_bin,
-        "mode": args.mode,
-        "model": args.model,
-        "effort": args.effort,
-        "profile": profile,
-        "trust": trust,
-        "allow_desktop": allow_desktop,
-        "desktop_isolation_overrides": desktop_isolation_overrides,
-        "config": config_overrides,
-        "images": [str(p) for p in images],
-        "cwd": str(cwd),
-        "effective_cwd": str(effective_cwd),
-        "worktree": bool(args.worktree),
-        "worktree_managed": worktree_managed,
-        "worktree_cleaned": worktree_cleaned,
-        "worktree_repo_root": worktree_repo_root,
-        "worktree_path": worktree_path,
-        "worktree_head": worktree_head,
-        "base_head": pre_head,
-        "source_thread_id": state.get("source_thread_id"),
-        "thread_id": state["thread_id"],
-        "turn_id": state.get("turn_id"),
-        "steers_sent": state.get("steers_sent", 0),
-        "watch_script": str(state["watch_script"]) if state.get("watch_script") else None,
-        "elapsed_seconds": elapsed,
-        "events_count": state["events_count"],
-        "usage": state["usage"],
-        "output_schema": str(schema_path) if schema_path else None,
-        "receipt_valid": receipt_valid,
-        "receipt_errors": receipt_errors,
-        "receipt_path": saved_receipt_path,
-        "grounding": grounding,
-        "diff_summary": diff_summary,
-        "command": display_cmd,
-        "run_dir": str(run_dir),
-        "prompt_path": str(prompt_path),
-        "report_path": str(report_path),
-        "events_path": str(events_path),
-        "stderr_path": str(stderr_path),
-        "report_bytes": len(report_text.encode("utf-8")),
-    }
+    meta = normalize_meta_fields(
+        {
+            "provider": PROVIDER,
+            "action": args.action,
+            "backend": args.backend,
+            "status": status,
+            "exit_code": exit_code,
+            "timed_out": state["timed_out"],
+            "idle_timed_out": state.get("idle_timed_out", False),
+            "idle_timeout_seconds": idle_timeout if idle_timeout > 0 else None,
+            "interrupted": state["interrupted"],
+            "network_aborted": state["network_aborted"],
+            "active_writer_locked": state["active_writer_locked"],
+            "codex_bin": codex_bin,
+            "mode": args.mode,
+            "model": args.model,
+            "effort": args.effort,
+            "profile": profile,
+            "trust": trust,
+            "allow_desktop": allow_desktop,
+            "desktop_isolation_overrides": desktop_isolation_overrides,
+            "config": config_overrides,
+            "images": [str(p) for p in images],
+            "cwd": str(cwd),
+            "effective_cwd": str(effective_cwd),
+            "worktree": bool(args.worktree),
+            "worktree_managed": worktree_managed,
+            "worktree_cleaned": worktree_cleaned,
+            "worktree_repo_root": worktree_repo_root,
+            "worktree_path": worktree_path,
+            "worktree_head": worktree_head,
+            "base_head": pre_head,
+            "source_thread_id": state.get("source_thread_id"),
+            "source_session_id": state.get("source_thread_id"),
+            "thread_id": state["thread_id"],
+            "session_id": state["thread_id"],
+            "turn_id": state.get("turn_id"),
+            "steers_sent": state.get("steers_sent", 0),
+            "watch_script": str(state["watch_script"]) if state.get("watch_script") else None,
+            "elapsed_seconds": elapsed,
+            "events_count": state["events_count"],
+            "usage": state["usage"],
+            "output_schema": str(schema_path) if schema_path else None,
+            "receipt_valid": receipt_valid,
+            "receipt_errors": receipt_errors,
+            "receipt_path": saved_receipt_path,
+            "grounding": grounding,
+            "diff_summary": diff_summary,
+            "command": display_cmd,
+            "run_dir": str(run_dir),
+            "prompt_path": str(prompt_path),
+            "report_path": str(report_path),
+            "events_path": str(events_path),
+            "stderr_path": str(stderr_path),
+            "report_bytes": len(report_text.encode("utf-8")),
+        },
+        provider=PROVIDER,
+    )
     _write_json_atomic(meta_path, meta)
 
     print("=== CODEX RUN COMPLETE ===")
@@ -428,26 +456,15 @@ def run_codex(args: argparse.Namespace) -> int:
     print(f"events_path: {events_path}")
     print(f"stderr_path: {stderr_path}")
 
-    if diff_summary is not None and (diff_summary["dirty"] or diff_summary["head_changed"] or args.worktree):
-        print("")
-        print("=== GIT DIFF SUMMARY ===")
-        print(
-            f"dirty: {diff_summary['dirty']} "
-            f"(tracked={diff_summary['tracked_count']}, untracked={diff_summary['untracked_count']}, "
-            f"head_changed={diff_summary['head_changed']})"
-        )
-        if diff_summary["head_changed"]:
-            print(f"head: {pre_head} -> {diff_summary['head']}")
-        if diff_summary["status_lines"]:
-            for sline in diff_summary["status_lines"]:
-                print(f"  {sline}")
-            if diff_summary["status_truncated"]:
-                print(f"  ... (+{diff_summary['status_truncated']} more files)")
-        if diff_summary["diff_stat"]:
-            print(diff_summary["diff_stat"])
-        if diff_summary["commit_stat"]:
-            print("[committed vs base_head]")
-            print(diff_summary["commit_stat"])
+    if (
+        diff_summary is not None
+        and diff_summary.get("is_git_repo")
+        and (diff_summary.get("has_changes") or args.worktree)
+    ):
+        diff_block = format_git_diff_summary(diff_summary)
+        if diff_block:
+            print("")
+            print(diff_block)
 
     print("")
     print("=== CODEX REPORT ===")
@@ -475,14 +492,7 @@ def run_codex(args: argparse.Namespace) -> int:
             print("=== ERROR EVENTS ===")
             print(json.dumps(state["error_events"][-3:], ensure_ascii=False, indent=2))
 
-    if status == "ok":
-        return 0
-    if status == "network_error":
-        return 3
-    if status == "locked_by_desktop":
-        return 4
-    if status == "interrupted":
-        return 5
-    if status in ("timeout", "idle_timeout"):
-        return 1
-    return exit_code if isinstance(exit_code, int) and 0 < exit_code <= 255 else 1
+    return exit_code
+
+
+run_codex = run_execution

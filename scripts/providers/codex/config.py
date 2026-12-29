@@ -1,19 +1,211 @@
-"""TOML config parsing (Python 3.9+ stdlib fallback) and HTTPS network preflight."""
+"""Codex CLI discovery, TOML config/profile parsing, desktop lock & isolation, and HTTPS preflight."""
 
 from __future__ import annotations
 
 import json
 import os
+import platform
+import shutil
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
 
+from pair_core.common import _env_path_or_default, _is_executable_file
+
 try:
     import tomllib  # type: ignore[import-not-found]
 except ImportError:  # pragma: no cover - Python < 3.11 fallback
     tomllib = None
+
+PROVIDER = "codex"
+DEFAULT_BACKEND = "exec"
+ACTIVE_WRITER_LOCK_MARKER = "already has an active writer"
+
+CANDIDATE_CODEX_BINS: tuple[str, ...] = (
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+    "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
+    "/Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+    "/opt/homebrew/bin/codex",
+    "/usr/local/bin/codex",
+)
+
+HEADLESS_BLOCKED_MCP_SERVERS: frozenset[str] = frozenset({"cua_repl", "node_repl"})
+HEADLESS_BLOCKED_PLUGIN_NAMES: frozenset[str] = frozenset(
+    {
+        "browser",
+        "chrome",
+        "chrome-internal",
+        "chrome-dev",
+        "computer-use",
+        "unified-computer-use",
+        "record-and-replay",
+    }
+)
+
+
+def is_active_writer_locked(text: str) -> bool:
+    """Return True if stderr/error text reports a ChatGPT/Codex desktop active-writer lock."""
+    return ACTIVE_WRITER_LOCK_MARKER in text.lower()
+
+
+def _windows_candidate_codex_bins() -> list[str]:
+    candidates: list[str] = []
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    app_data = os.environ.get("APPDATA")
+    user_profile = os.environ.get("USERPROFILE")
+    program_files = os.environ.get("ProgramFiles") or os.environ.get("PROGRAMFILES")
+    scoop_root = os.environ.get("SCOOP")
+    if local_app_data:
+        lad = Path(local_app_data)
+        candidates.extend(
+            [
+                str(lad / "Programs" / "OpenAI" / "Codex" / "codex.exe"),
+                str(lad / "Programs" / "Codex" / "codex.exe"),
+                str(lad / "OpenAI" / "Codex" / "bin" / "codex.exe"),
+            ]
+        )
+        # Windows Codex Desktop (MSIX/Store app) extracts versioned CLIs under
+        # %LOCALAPPDATA%\OpenAI\Codex\bin\<hash>\codex.exe; prefer the newest build.
+        codex_bin_root = lad / "OpenAI" / "Codex" / "bin"
+        if codex_bin_root.is_dir():
+            versioned: list[tuple[float, Path]] = []
+            try:
+                for child in codex_bin_root.iterdir():
+                    exe = child / "codex.exe"
+                    if child.is_dir() and exe.is_file():
+                        try:
+                            mtime = exe.stat().st_mtime
+                        except OSError:
+                            mtime = 0.0
+                        versioned.append((mtime, exe))
+            except OSError:
+                pass
+            versioned.sort(key=lambda item: item[0], reverse=True)
+            candidates.extend(str(exe) for _, exe in versioned)
+        candidates.append(str(lad / "Microsoft" / "WinGet" / "Links" / "codex.exe"))
+    if scoop_root:
+        candidates.append(str(Path(scoop_root) / "shims" / "codex.exe"))
+    if user_profile:
+        up = Path(user_profile)
+        candidates.extend(
+            [
+                str(up / ".local" / "bin" / "codex.exe"),
+                str(up / "scoop" / "shims" / "codex.exe"),
+            ]
+        )
+    if program_files:
+        candidates.append(str(Path(program_files) / "OpenAI" / "Codex" / "codex.exe"))
+    if app_data:
+        npm_dir = Path(app_data) / "npm"
+        candidates.extend([str(npm_dir / "codex.exe"), str(npm_dir / "codex.cmd")])
+    return candidates
+
+
+def _unwrap_windows_codex_exe(shim_path: Path) -> str:
+    """Resolve a Windows .cmd/.bat shim to its native codex.exe when available."""
+    if shim_path.suffix.lower() not in (".cmd", ".bat"):
+        return str(shim_path)
+    sibling_exe = shim_path.with_suffix(".exe")
+    if sibling_exe.is_file():
+        return str(sibling_exe)
+    if shim_path.name.lower() not in ("codex.cmd", "codex.bat"):
+        return str(shim_path)
+
+    machine = platform.machine().lower()
+    if machine in ("arm64", "aarch64"):
+        targets = (
+            ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
+            ("codex-win32-x64", "x86_64-pc-windows-msvc"),
+        )
+    else:
+        targets = (
+            ("codex-win32-x64", "x86_64-pc-windows-msvc"),
+            ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
+        )
+
+    parent = shim_path.parent
+    for pkg, triple in targets:
+        for exe in (
+            parent
+            / "node_modules"
+            / "@openai"
+            / "codex"
+            / "node_modules"
+            / "@openai"
+            / pkg
+            / "vendor"
+            / triple
+            / "codex"
+            / "codex.exe",
+            parent
+            / "node_modules"
+            / "@openai"
+            / pkg
+            / "vendor"
+            / triple
+            / "codex"
+            / "codex.exe",
+        ):
+            if exe.is_file():
+                return str(exe)
+    return str(shim_path)
+
+
+def find_codex_bin(explicit_bin: str | None = None) -> str:
+    """Resolve the local Codex CLI executable path."""
+    if explicit_bin:
+        expanded = str(Path(explicit_bin).expanduser())
+        if _is_executable_file(expanded):
+            return expanded
+        raise FileNotFoundError(f"Specified --codex-bin is not an executable file: {expanded}")
+
+    env_bin = os.environ.get("CODEX_BIN")
+    if env_bin:
+        expanded = str(Path(env_bin).expanduser())
+        if _is_executable_file(expanded):
+            return expanded
+        raise FileNotFoundError(f"CODEX_BIN is not an executable file: {expanded}")
+
+    if sys.platform == "win32":
+        found_exe = shutil.which("codex.exe")
+        if found_exe:
+            return found_exe
+        found = shutil.which("codex")
+        if found and _is_executable_file(found):
+            return _unwrap_windows_codex_exe(Path(found))
+        for candidate in _windows_candidate_codex_bins():
+            if _is_executable_file(candidate):
+                return _unwrap_windows_codex_exe(Path(candidate))
+    else:
+        found = shutil.which("codex")
+        if found:
+            return found
+        for candidate in CANDIDATE_CODEX_BINS:
+            if _is_executable_file(candidate):
+                return candidate
+
+    raise FileNotFoundError(
+        "Could not find `codex` CLI in PATH or standard macOS/Windows install locations "
+        "(ChatGPT.app/Codex.app, Homebrew, WinGet, Scoop, or npm)."
+    )
+
+
+def validate_config_overrides(overrides: list[str] | None) -> list[str]:
+    """Validate repeatable -c/--config key=value overrides."""
+    cleaned: list[str] = []
+    for raw in overrides or []:
+        item = str(raw).strip()
+        if not item or "=" not in item:
+            raise ValueError(f"Invalid --config override (expected key=value): {raw!r}")
+        key, _ = item.split("=", 1)
+        if not key.strip():
+            raise ValueError(f"Invalid --config override (empty key): {raw!r}")
+        cleaned.append(item)
+    return cleaned
 
 
 def _strip_toml_comment(line: str) -> str:
@@ -238,20 +430,6 @@ def parse_toml_text(text: str) -> dict[str, Any]:
     return _parse_toml_fallback(text)
 
 
-HEADLESS_BLOCKED_MCP_SERVERS: frozenset[str] = frozenset({"cua_repl", "node_repl"})
-HEADLESS_BLOCKED_PLUGIN_NAMES: frozenset[str] = frozenset(
-    {
-        "browser",
-        "chrome",
-        "chrome-internal",
-        "chrome-dev",
-        "computer-use",
-        "unified-computer-use",
-        "record-and-replay",
-    }
-)
-
-
 def _merge_nested_tables(dst: dict[str, dict[str, Any]], src: Any) -> None:
     if not isinstance(src, dict):
         return
@@ -264,7 +442,7 @@ def _merge_nested_tables(dst: dict[str, dict[str, Any]], src: Any) -> None:
 
 def _load_effective_codex_config(profile: str | None = None) -> dict[str, Any]:
     """Load merged effective fields from $CODEX_HOME/config.toml and optional profile."""
-    codex_home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")).expanduser()
+    codex_home = _env_path_or_default("CODEX_HOME", Path.home() / ".codex")
     config_path = codex_home / "config.toml"
 
     effective: dict[str, Any] = {
