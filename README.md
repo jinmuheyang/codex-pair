@@ -1,5 +1,7 @@
 # codex-pair
 
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
+
 Pair your AI coding agent (Antigravity, Claude Code, or any shell-capable host) with local **OpenAI Codex CLI** — zero external dependencies, zero polling.
 
 > **Using more than one CLI?** If you also pair with Claude Code or Antigravity CLI, check out the unified [`cli-pair`](https://github.com/jinmuheyang/cli-pair) skill to manage all three from a single installation.
@@ -89,3 +91,7 @@ See [GUIDE.md](./GUIDE.md) for the full usage guide (in Chinese), including deta
 - `scripts/pair_core/` & `scripts/providers/codex/` — Self-contained Python stdlib runtime
 
 Built from the [`jinmuheyang/cli-pair`](https://github.com/jinmuheyang/cli-pair) monorepo (where the full test suite and build tooling live).
+
+## License
+
+Licensed under the [Apache License, Version 2.0](./LICENSE). See [NOTICE](./NOTICE) for attribution details.
