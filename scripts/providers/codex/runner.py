@@ -33,6 +33,7 @@ from pair_core.git_ops import (
     remove_managed_worktree,
     summarize_git_diff,
 )
+from pair_core.progress import LiveProgressEmitter, resolve_progress_mode
 from pair_core.receipts import (
     ground_review_findings,
     parse_json_payload,
@@ -48,6 +49,7 @@ from .config import (
     resolve_headless_desktop_overrides,
     validate_config_overrides,
 )
+from .events import format_event_line
 from .exec_backend import build_command, run_exec_backend
 
 
@@ -102,6 +104,7 @@ def run_execution(
     )
     effective_config_overrides = [*desktop_isolation_overrides, *config_overrides]
     idle_timeout = float(getattr(args, "idle_timeout", 0.0) or 0.0)
+    progress_mode = resolve_progress_mode(getattr(args, "progress", None))
     runs_root = resolve_provider_runs_root(PROVIDER, explicit=getattr(args, "runs_root", None))
     worktrees_root = resolve_provider_worktrees_root(PROVIDER, explicit=getattr(args, "worktrees_root", None))
 
@@ -170,7 +173,8 @@ def run_execution(
         if schema_path is not None:
             print(f"output_schema: {schema_path}")
         print(f"preflight: {'disabled' if args.no_preflight else 'enabled'}")
-        print(f"watch_terminal: {'enabled (Terminal.app)' if args.watch_terminal else 'disabled'}")
+        print(f"progress: {progress_mode}")
+        print(f"watch_terminal: {'enabled (auto-detect terminal)' if args.watch_terminal else 'disabled'}")
         print(f"command: {_format_command_for_display(cmd)}")
         return int(ExitCode.OK)
 
@@ -243,45 +247,65 @@ def run_execution(
     display_cmd = _format_command_for_display(cmd)
     start_time = time.monotonic()
 
-    if args.backend == "app-server":
-        state = run_app_server_backend(
-            args=args,
-            cmd=cmd,
-            cwd=effective_cwd,
-            prompt_text=prompt_text,
-            run_dir=run_dir,
-            job_id=job_id,
-            events_path=events_path,
-            stderr_path=stderr_path,
-            report_path=report_path,
-            live_path=live_path,
-            schema_obj=schema_obj,
-            images=images,
-            child_env=child_env,
-            live_extra=live_extra,
-            entrypoint=entrypoint,
-            prefix_args=prefix_args,
-        )
-    else:
-        state = run_exec_backend(
-            args=args,
-            cmd=cmd,
-            cwd=effective_cwd,
-            prompt_text=prompt_text,
-            run_dir=run_dir,
-            events_path=events_path,
-            stderr_path=stderr_path,
-            report_path=report_path,
-            live_path=live_path,
-            child_env=child_env,
-            live_extra=live_extra,
-            entrypoint=entrypoint,
-            prefix_args=prefix_args,
-        )
+    progress = LiveProgressEmitter(
+        provider=PROVIDER,
+        action=args.action,
+        mode=args.mode,
+        backend=args.backend,
+        cwd=cwd,
+        run_dir=run_dir,
+        events_path=events_path,
+        format_event_line=format_event_line,
+        entrypoint=entrypoint,
+        prefix_args=prefix_args,
+        worktree_path=worktree_path,
+        progress_mode=progress_mode,
+    )
+    progress.start()
+    try:
+        if args.backend == "app-server":
+            state = run_app_server_backend(
+                args=args,
+                cmd=cmd,
+                cwd=effective_cwd,
+                prompt_text=prompt_text,
+                run_dir=run_dir,
+                job_id=job_id,
+                events_path=events_path,
+                stderr_path=stderr_path,
+                report_path=report_path,
+                live_path=live_path,
+                schema_obj=schema_obj,
+                images=images,
+                child_env=child_env,
+                live_extra=live_extra,
+                entrypoint=entrypoint,
+                prefix_args=prefix_args,
+            )
+        else:
+            state = run_exec_backend(
+                args=args,
+                cmd=cmd,
+                cwd=effective_cwd,
+                prompt_text=prompt_text,
+                run_dir=run_dir,
+                events_path=events_path,
+                stderr_path=stderr_path,
+                report_path=report_path,
+                live_path=live_path,
+                child_env=child_env,
+                live_extra=live_extra,
+                entrypoint=entrypoint,
+                prefix_args=prefix_args,
+            )
+    except Exception:
+        progress.stop(status="error", exit_code=1)
+        raise
 
     elapsed = round(time.monotonic() - start_time, 2)
     status = state["status"]
     exit_code = status_to_exit_code(status)
+    progress.stop(status=status, exit_code=exit_code)
     report_text = state["report_text"]
     err_tail = tail_text(stderr_path)
 
@@ -449,6 +473,8 @@ def run_execution(
         else:
             del_note = f", {grounding['deleted_in_tree']} deleted-at-HEAD" if grounding["deleted_in_tree"] else ""
             print(f"grounding_check: passed ({grounding['checked_findings']} finding(s){del_note})")
+    if getattr(args, "watch_terminal", False) and not state.get("watch_script"):
+        print("watch_terminal: unavailable on this environment (use `watch --run-dir` manually)")
     print(f"command: {display_cmd}")
     print(f"run_dir: {run_dir}")
     print(f"prompt_path: {prompt_path}")

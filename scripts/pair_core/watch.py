@@ -1,4 +1,4 @@
-"""Provider-agnostic live NDJSON event tailer (`watch`) and opt-in macOS Terminal launcher."""
+"""Provider-agnostic live NDJSON event tailer (`watch`) and cross-platform Terminal launcher."""
 
 from __future__ import annotations
 
@@ -6,7 +6,9 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -18,6 +20,101 @@ from .common import _pid_alive, _read_json_safe, find_latest_run_dir
 
 EventFormatter = Callable[[dict[str, Any], str], tuple[Optional[str], Optional[str]]]
 
+_SAFE_TITLE_RE = re.compile(r'["&|<>^%!`\r\n]+')
+
+_LINUX_TERMINAL_CANDIDATES: tuple[tuple[str, Callable[[str, str, str], list[str]]], ...] = (
+    ("x-terminal-emulator", lambda exe, _title, script: [exe, "-e", script]),
+    ("gnome-terminal", lambda exe, title, script: [exe, "--title", title, "--", script]),
+    ("konsole", lambda exe, title, script: [exe, "-p", f"tabtitle={title}", "-e", script]),
+    ("xfce4-terminal", lambda exe, title, script: [exe, "--title", title, "-e", script]),
+    ("kitty", lambda exe, title, script: [exe, "--title", title, script]),
+    ("alacritty", lambda exe, title, script: [exe, "--title", title, "-e", script]),
+    ("wezterm", lambda exe, _title, script: [exe, "start", "--", script]),
+    ("xterm", lambda exe, title, script: [exe, "-T", title, "-e", script]),
+)
+
+
+def _sanitize_window_title(title: str) -> str:
+    return _SAFE_TITLE_RE.sub(" ", title).strip() or "CLI Pair Watch"
+
+
+def _quote_cmd_arg_windows(arg: str, *, for_batch: bool = False) -> str:
+    escaped = arg.replace('"', '""')
+    if for_batch:
+        escaped = escaped.replace("%", "%%")
+    return f'"{escaped}"'
+
+
+def _quote_powershell_arg(arg: str) -> str:
+    """Single-quote a PowerShell argument so `%VAR%`, `$var`, and spaces remain 100% literal."""
+    return "'" + arg.replace("'", "''") + "'"
+
+
+def format_watch_command(
+    run_dir: Path,
+    entrypoint: Path,
+    prefix_args: tuple[str, ...] = (),
+) -> str:
+    """Build a copy-pasteable `watch` command string for the current OS (PowerShell-safe on Windows)."""
+    py_exe = Path(sys.executable).name if Path(sys.executable).name.lower().startswith("python") else sys.executable
+    parts = [py_exe, str(entrypoint.resolve()), *prefix_args, "watch", "--run-dir", str(run_dir)]
+    if sys.platform == "win32":
+        return "& " + " ".join(_quote_powershell_arg(p) for p in parts)
+    return " ".join(shlex.quote(p) for p in parts)
+
+
+def _write_posix_watch_script(
+    script_path: Path,
+    *,
+    title: str,
+    run_dir: Path,
+    entrypoint: Path,
+    prefix_args: tuple[str, ...],
+) -> None:
+    cmd_parts = [
+        shlex.quote(sys.executable),
+        shlex.quote(str(entrypoint.resolve())),
+        *(shlex.quote(a) for a in prefix_args),
+        "watch",
+        "--run-dir",
+        shlex.quote(str(run_dir)),
+    ]
+    lines = [
+        "#!/bin/sh",
+        f"printf '\\033]0;%s\\007' {shlex.quote(title)}",
+        f"exec {' '.join(cmd_parts)}",
+    ]
+    with script_path.open("w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+    os.chmod(script_path, 0o755)
+
+
+def _write_windows_watch_script(
+    script_path: Path,
+    *,
+    title: str,
+    run_dir: Path,
+    entrypoint: Path,
+    prefix_args: tuple[str, ...],
+) -> None:
+    safe_title = _sanitize_window_title(title)
+    cmd_parts = [
+        _quote_cmd_arg_windows(sys.executable, for_batch=True),
+        _quote_cmd_arg_windows(str(entrypoint.resolve()), for_batch=True),
+        *(_quote_cmd_arg_windows(a, for_batch=True) for a in prefix_args),
+        "watch",
+        "--run-dir",
+        _quote_cmd_arg_windows(str(run_dir), for_batch=True),
+    ]
+    lines = [
+        "@echo off",
+        "chcp 65001 >nul",
+        f"title {safe_title}",
+        " ".join(cmd_parts),
+    ]
+    with script_path.open("w", encoding="utf-8", newline="\r\n") as f:
+        f.write("\n".join(lines) + "\n")
+
 
 def launch_watch_terminal(
     run_dir: Path,
@@ -27,36 +124,112 @@ def launch_watch_terminal(
     entrypoint: Path,
     prefix_args: tuple[str, ...] = (),
 ) -> Path | None:
-    """Create `watch.command` and launch macOS Terminal.app to tail live progress."""
-    if sys.platform != "darwin":
-        return None
-    watch_script = run_dir / "watch.command"
+    """Create a platform watch launcher script and open a terminal window to tail live progress.
+
+    Supports:
+    - macOS (`darwin`): `watch.command` via `open -a Terminal`
+    - Windows (`win32`): `watch.cmd` via Windows Terminal (`wt.exe`) or fallback `cmd.exe /c start`
+    - Linux / POSIX GUI (`DISPLAY` or `WAYLAND_DISPLAY` set): `watch.sh` via common terminal emulators
+    Returns the created script path on launch success, or `None` when no GUI terminal is available.
+    """
     short_id = run_dir.name.rsplit("-", 1)[-1]
-    title = f"{display_name} Watch - {cwd.name or str(cwd)} [{short_id}]"
-    prefix_str = " ".join(shlex.quote(a) for a in prefix_args)
-    cmd_parts = [
-        shlex.quote(sys.executable),
-        shlex.quote(str(entrypoint.resolve())),
-    ]
-    if prefix_str:
-        cmd_parts.append(prefix_str)
-    cmd_parts.extend(["watch", "--run-dir", shlex.quote(str(run_dir))])
-    lines = [
-        "#!/bin/sh",
-        f"printf '\\033]0;%s\\007' {shlex.quote(title)}",
-        f"exec {' '.join(cmd_parts)}",
-    ]
-    watch_script.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    os.chmod(watch_script, 0o755)
-    try:
-        subprocess.Popen(
-            ["open", "-a", "Terminal", str(watch_script)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+    title = _sanitize_window_title(f"{display_name} Watch - {cwd.name or str(cwd)} [{short_id}]")
+
+    if sys.platform == "darwin":
+        watch_script = run_dir / "watch.command"
+        _write_posix_watch_script(
+            watch_script,
+            title=title,
+            run_dir=run_dir,
+            entrypoint=entrypoint,
+            prefix_args=prefix_args,
         )
-    except OSError:
+        try:
+            subprocess.Popen(
+                ["open", "-a", "Terminal", str(watch_script)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            return None
+        return watch_script
+
+    if sys.platform == "win32":
+        watch_script = run_dir / "watch.cmd"
+        _write_windows_watch_script(
+            watch_script,
+            title=title,
+            run_dir=run_dir,
+            entrypoint=entrypoint,
+            prefix_args=prefix_args,
+        )
+        wt_bin = shutil.which("wt.exe") or shutil.which("wt")
+        launch_cmds: list[list[str]] = []
+        if wt_bin:
+            launch_cmds.append([wt_bin, "-w", "new", "new-tab", "--title", title, "cmd.exe", "/k", str(watch_script)])
+        cmd_exe = shutil.which("cmd.exe") or "cmd.exe"
+        launch_cmds.append([cmd_exe, "/c", "start", title, cmd_exe, "/k", str(watch_script)])
+        for cmd in launch_cmds:
+            try:
+                subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return watch_script
+            except OSError:
+                continue
         return None
-    return watch_script
+
+    # Linux / other POSIX: require an active GUI session before trying to spawn terminal windows
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return None
+
+    watch_script = run_dir / "watch.sh"
+    _write_posix_watch_script(
+        watch_script,
+        title=title,
+        run_dir=run_dir,
+        entrypoint=entrypoint,
+        prefix_args=prefix_args,
+    )
+    for term_name, builder in _LINUX_TERMINAL_CANDIDATES:
+        exe = shutil.which(term_name)
+        if not exe:
+            continue
+        try:
+            subprocess.Popen(
+                builder(exe, title, str(watch_script)),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return watch_script
+        except OSError:
+            continue
+    return None
+
+
+def _format_usage_line(usage: Any) -> str | None:
+    if not isinstance(usage, dict):
+        return None
+    src = usage.get("total") if isinstance(usage.get("total"), dict) else usage
+    parts: list[str] = []
+    for label, keys in (
+        ("in", ("input_tokens", "inputTokens", "input")),
+        ("cached", ("cache_read_input_tokens", "cache_read_tokens", "cached_input_tokens", "cachedInputTokens", "cached")),
+        ("out", ("output_tokens", "outputTokens", "output")),
+        ("thinking", ("thinking_tokens", "thinking")),
+    ):
+        for k in keys:
+            val = src.get(k)
+            if isinstance(val, int) and not isinstance(val, bool):
+                parts.append(f"{label}={val}")
+                break
+    return ", ".join(parts) if parts else None
 
 
 def run_watch(
@@ -150,6 +323,9 @@ def run_watch(
         sid = meta_obj.get(session_key) or meta_obj.get("session_id") or meta_obj.get("thread_id")
         if sid:
             print(f"{session_key}: {sid}", flush=True)
+        usage_line = _format_usage_line(meta_obj.get("usage"))
+        if usage_line:
+            print(f"usage: {usage_line}", flush=True)
         if meta_obj.get("total_cost_usd") is not None:
             print(f"total_cost_usd: ${float(meta_obj['total_cost_usd']):.6f}", flush=True)
         denials = meta_obj.get("permission_denials")

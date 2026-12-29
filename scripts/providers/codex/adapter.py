@@ -325,7 +325,13 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         sub.add_argument(
             "--watch-terminal",
             action="store_true",
-            help="Auto-open macOS Terminal to watch live progress (disabled by default).",
+            help="Auto-open a local terminal window (macOS Terminal / Windows Terminal / Linux terminal) to watch live progress (disabled by default).",
+        )
+        sub.add_argument(
+            "--progress",
+            choices=["compact", "full", "off"],
+            default=None,
+            help="Live progress stream on stderr for host terminal panels ('compact' default, 'full', or 'off'; env: CLI_PAIR_PROGRESS).",
         )
         sub.add_argument(
             "--timeout",

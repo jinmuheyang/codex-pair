@@ -6,7 +6,7 @@ On-demand reference for live inspection/control, run/worktree maintenance, sandb
 
 Use only when the user asks to check progress, redirect an active turn, or stop early:
 
-- **Inspect progress** (works on `exec`, `app-server`, and completed runs): `codex_run.py status` (or `codex_run.py watch --no-follow` for a one-shot event dump; live `watch` blocks, so reserve interactive tailing for the user's terminal or approved `--watch-terminal`).
+- **Inspect progress** (works on `exec`, `app-server`, and completed runs): runs emit bounded live progress to `stderr` by default (`--progress compact|full|off`, env `CLI_PAIR_PROGRESS`) so host terminal panels stay live without truncating the final report; run `codex_run.py status` or `codex_run.py watch --no-follow` for snapshots (live `watch` blocks, so reserve interactive tailing for the user's terminal or approved cross-platform `--watch-terminal`).
 - **Redirect mid-turn** (requires `--backend app-server` at launch): `codex_run.py steer --message "..."` (supports `--message-file` and repeatable `--image`).
 - **Stop early** (requires `--backend app-server` at launch): `codex_run.py interrupt` — the interrupted run exits `5` while preserving `thread_id` and logs for `resume`.
 
