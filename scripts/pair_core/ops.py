@@ -177,6 +177,12 @@ def run_status(args: argparse.Namespace, config: ProviderOpsConfig) -> int:
         src_sid = _pick_source_session_id(meta)
         denials = meta.get("permission_denials")
         denials_count = len(denials) if isinstance(denials, list) else 0
+        net_delta = meta.get("net_delta")
+        net_delta_patch = (
+            net_delta.get("patch_path")
+            if isinstance(net_delta, dict) and isinstance(net_delta.get("patch_path"), str)
+            else None
+        )
         summary: dict[str, Any] = {
             "provider": meta.get("provider") or config.provider,
             "running": False,
@@ -204,6 +210,7 @@ def run_status(args: argparse.Namespace, config: ProviderOpsConfig) -> int:
             "ephemeral_cleanup_ok": meta.get("ephemeral_cleanup_ok"),
             "receipt_valid": meta.get("receipt_valid"),
             "receipt_path": meta.get("receipt_path"),
+            "net_delta_patch": net_delta_patch,
             "report_path": meta.get("report_path"),
         }
         if config.session_key != "session_id":
@@ -235,6 +242,7 @@ def run_status(args: argparse.Namespace, config: ProviderOpsConfig) -> int:
                 "total_cost_usd",
                 "receipt_valid",
                 "receipt_path",
+                "net_delta_patch",
                 "report_path",
             ]
             for k in keys:

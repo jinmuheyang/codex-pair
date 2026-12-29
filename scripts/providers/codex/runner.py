@@ -25,12 +25,14 @@ from pair_core.common import (
 )
 from pair_core.contract import ExitCode, normalize_meta_fields, status_to_exit_code
 from pair_core.git_ops import (
+    GitNetDeltaTracker,
     create_managed_worktree,
-    format_git_diff_summary,
+    format_net_delta_summary,
     git_repo_root,
     git_rev_parse_head,
     git_worktree_is_clean,
     remove_managed_worktree,
+    should_print_net_delta_summary,
     summarize_git_diff,
 )
 from pair_core.progress import LiveProgressEmitter, resolve_progress_mode
@@ -235,79 +237,101 @@ def run_execution(
         "base_head": pre_head,
     }
 
-    cmd = build_command(
-        args,
-        codex_bin,
-        effective_cwd,
-        report_path,
-        schema_path,
-        images=images,
-        config_overrides=effective_config_overrides,
-    )
-    display_cmd = _format_command_for_display(cmd)
-    start_time = time.monotonic()
-
-    progress = LiveProgressEmitter(
-        provider=PROVIDER,
-        action=args.action,
-        mode=args.mode,
-        backend=args.backend,
-        cwd=cwd,
-        run_dir=run_dir,
-        events_path=events_path,
-        format_event_line=format_event_line,
-        entrypoint=entrypoint,
-        prefix_args=prefix_args,
-        worktree_path=worktree_path,
-        progress_mode=progress_mode,
-    )
-    progress.start()
+    net_delta_tracker: GitNetDeltaTracker | None = None
     try:
-        if args.backend == "app-server":
-            state = run_app_server_backend(
-                args=args,
-                cmd=cmd,
-                cwd=effective_cwd,
-                prompt_text=prompt_text,
+        if args.mode != "read-only" or args.worktree:
+            net_delta_tracker = GitNetDeltaTracker(
+                Path(worktree_path) if worktree_path else effective_cwd,
                 run_dir=run_dir,
-                job_id=job_id,
-                events_path=events_path,
-                stderr_path=stderr_path,
-                report_path=report_path,
-                live_path=live_path,
-                schema_obj=schema_obj,
-                images=images,
-                child_env=child_env,
-                live_extra=live_extra,
-                entrypoint=entrypoint,
-                prefix_args=prefix_args,
+                pre_head=pre_head,
             )
-        else:
-            state = run_exec_backend(
-                args=args,
-                cmd=cmd,
-                cwd=effective_cwd,
-                prompt_text=prompt_text,
-                run_dir=run_dir,
-                events_path=events_path,
-                stderr_path=stderr_path,
-                report_path=report_path,
-                live_path=live_path,
-                child_env=child_env,
-                live_extra=live_extra,
-                entrypoint=entrypoint,
-                prefix_args=prefix_args,
-            )
-    except Exception:
-        progress.stop(status="error", exit_code=1)
+            net_delta_tracker.capture_pre()
+
+        cmd = build_command(
+            args,
+            codex_bin,
+            effective_cwd,
+            report_path,
+            schema_path,
+            images=images,
+            config_overrides=effective_config_overrides,
+        )
+        display_cmd = _format_command_for_display(cmd)
+        start_time = time.monotonic()
+
+        progress = LiveProgressEmitter(
+            provider=PROVIDER,
+            action=args.action,
+            mode=args.mode,
+            backend=args.backend,
+            cwd=cwd,
+            run_dir=run_dir,
+            events_path=events_path,
+            format_event_line=format_event_line,
+            entrypoint=entrypoint,
+            prefix_args=prefix_args,
+            worktree_path=worktree_path,
+            progress_mode=progress_mode,
+        )
+        progress.start()
+        try:
+            if args.backend == "app-server":
+                state = run_app_server_backend(
+                    args=args,
+                    cmd=cmd,
+                    cwd=effective_cwd,
+                    prompt_text=prompt_text,
+                    run_dir=run_dir,
+                    job_id=job_id,
+                    events_path=events_path,
+                    stderr_path=stderr_path,
+                    report_path=report_path,
+                    live_path=live_path,
+                    schema_obj=schema_obj,
+                    images=images,
+                    child_env=child_env,
+                    live_extra=live_extra,
+                    entrypoint=entrypoint,
+                    prefix_args=prefix_args,
+                )
+            else:
+                state = run_exec_backend(
+                    args=args,
+                    cmd=cmd,
+                    cwd=effective_cwd,
+                    prompt_text=prompt_text,
+                    run_dir=run_dir,
+                    events_path=events_path,
+                    stderr_path=stderr_path,
+                    report_path=report_path,
+                    live_path=live_path,
+                    child_env=child_env,
+                    live_extra=live_extra,
+                    entrypoint=entrypoint,
+                    prefix_args=prefix_args,
+                )
+        except BaseException:
+            progress.stop(status="error", exit_code=1)
+            raise
+    except BaseException:
+        if net_delta_tracker is not None:
+            net_delta_tracker.cleanup()
         raise
 
-    elapsed = round(time.monotonic() - start_time, 2)
-    status = state["status"]
-    exit_code = status_to_exit_code(status)
-    progress.stop(status=status, exit_code=exit_code)
-    report_text = state["report_text"]
-    err_tail = tail_text(stderr_path)
+    net_delta: dict[str, Any] | None = None
+    try:
+        elapsed = round(time.monotonic() - start_time, 2)
+        status = state["status"]
+        exit_code = status_to_exit_code(status)
+        progress.stop(status=status, exit_code=exit_code)
+        report_text = state["report_text"]
+        err_tail = tail_text(stderr_path)
+
+        if net_delta_tracker is not None:
+            net_delta = net_delta_tracker.finalize()
+    finally:
+        if net_delta_tracker is not None:
+            net_delta_tracker.cleanup()
 
     diff_summary: dict[str, Any] | None = None
     if args.mode != "read-only" or args.worktree:
@@ -398,6 +422,7 @@ def run_execution(
             "receipt_path": saved_receipt_path,
             "grounding": grounding,
             "diff_summary": diff_summary,
+            "net_delta": net_delta,
             "command": display_cmd,
             "run_dir": str(run_dir),
             "prompt_path": str(prompt_path),
@@ -481,13 +506,11 @@ def run_execution(
     print(f"report_path: {report_path}")
     print(f"events_path: {events_path}")
     print(f"stderr_path: {stderr_path}")
+    if isinstance(net_delta, dict) and net_delta.get("patch_path"):
+        print(f"net_delta_patch: {net_delta['patch_path']}")
 
-    if (
-        diff_summary is not None
-        and diff_summary.get("is_git_repo")
-        and (diff_summary.get("has_changes") or args.worktree)
-    ):
-        diff_block = format_git_diff_summary(diff_summary)
+    if should_print_net_delta_summary(net_delta, diff_summary, worktree=bool(args.worktree)):
+        diff_block = format_net_delta_summary(net_delta, diff_summary)
         if diff_block:
             print("")
             print(diff_block)

@@ -28,8 +28,10 @@ from pair_core.common import (
 from pair_core.contract import ExitCode, ProviderCapabilities
 from pair_core.doctor import ProviderDoctorConfig, run_doctor
 from pair_core.git_ops import (
+    GitNetDeltaTracker,
     create_managed_worktree,
     format_git_diff_summary,
+    format_net_delta_summary,
     inspect_tracked_worktrees,
     remove_managed_worktree,
     summarize_git_diff,
@@ -101,6 +103,7 @@ __all__ = [
     "DEFAULT_MAX_INLINE_BYTES",
     "DEFAULT_MODE",
     "DEFAULT_TIMEOUT_SECONDS",
+    "GitNetDeltaTracker",
     "HEADLESS_BLOCKED_MCP_SERVERS",
     "HEADLESS_BLOCKED_PLUGIN_NAMES",
     "PROVIDER",
@@ -117,6 +120,7 @@ __all__ = [
     "find_latest_run_dir",
     "format_event_line",
     "format_git_diff_summary",
+    "format_net_delta_summary",
     "get_doctor_config",
     "get_ops_config",
     "ground_review_findings",

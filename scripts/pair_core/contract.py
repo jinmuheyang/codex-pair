@@ -81,4 +81,5 @@ def normalize_meta_fields(
         out["permission_denials"] = []
     out.setdefault("sandbox_degraded", False)
     out.setdefault("ephemeral_cleanup_ok", None)
+    out.setdefault("net_delta", None)
     return out

@@ -22,7 +22,7 @@ Use for 1–2 independent or exploratory tracks where main-workspace changes sho
 
 ### 2. Apply & clean up
 
-1. **Clean patch apply** (if approved): pre-check tracked diffs (`git -C <worktree_path> diff`) with `git apply --check`, apply via `git apply --3way` in the main repo, copy only in-scope untracked files (excluding build/cache artifacts), and re-run verification checks in the main workspace.
+1. **Clean patch apply** (if approved): pre-check `<run_dir>/net-delta.patch` (when present for a single-turn worktree run) or tracked diffs (`git -C <worktree_path> diff`) with `git apply --check`, apply via `git apply --3way` in the main repo (plus any remaining in-scope untracked files if using `git diff`, excluding build/cache artifacts), and re-run verification checks in the main workspace.
 2. **Cleanup & report**: prune the temporary worktree via Guardrail 4 once main-workspace verification is **green** (or immediately if the user declined), then deliver Step 5's **outcome-only reply**.
 
 **Done when** approved changes are applied with **green** main-workspace checks (or declined changes are discarded), the worktree is pruned via Guardrail 4, and the **outcome-only reply** is delivered.
