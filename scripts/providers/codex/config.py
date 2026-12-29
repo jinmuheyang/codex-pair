@@ -628,3 +628,55 @@ def preflight_network_check(
         except (urllib.error.URLError, OSError) as exc:
             errors.append(f"{host}: {exc}")
     return False, "; ".join(errors)
+
+
+def inspect_config() -> dict[str, Any]:
+    """Read-only inspection of `$CODEX_HOME/config.toml`, headless overrides, and non-blocking auth hints."""
+    codex_home = _env_path_or_default("CODEX_HOME", Path.home() / ".codex")
+    config_path = codex_home / "config.toml"
+    config_exists = config_path.is_file()
+
+    warnings: list[str] = []
+    errors: list[str] = []
+    notes: list[str] = []
+
+    if config_exists:
+        try:
+            text = config_path.read_text(encoding="utf-8")
+            parse_toml_text(text)
+        except Exception as exc:
+            errors.append(f"Invalid TOML in {config_path}: {exc}")
+
+    try:
+        overrides = resolve_headless_desktop_overrides()
+        if overrides:
+            notes.append(
+                f"Headless isolation will disable {len(overrides)} desktop/browser plugin or MCP entry(ies) by default."
+            )
+    except Exception as exc:
+        warnings.append(f"Could not evaluate headless desktop overrides: {exc}")
+
+    try:
+        targets = resolve_preflight_targets()
+        if targets:
+            host = urllib.parse.urlparse(targets[0]).hostname
+            if host and host not in ("chatgpt.com", "api.openai.com"):
+                notes.append(f"Configured custom API host: {host}")
+    except Exception:
+        pass
+
+    has_auth_file = (codex_home / "auth.json").is_file()
+    has_api_key = bool(os.environ.get("OPENAI_API_KEY", "").strip())
+    if not (has_auth_file or has_api_key):
+        notes.append(
+            "No $CODEX_HOME/auth.json or OPENAI_API_KEY detected; confirm sign-in via "
+            "`codex login` or `codex doctor` (macOS Keychain auth may not use auth.json)."
+        )
+
+    return {
+        "config_path": str(config_path),
+        "config_exists": config_exists,
+        "warnings": warnings,
+        "errors": errors,
+        "notes": notes,
+    }

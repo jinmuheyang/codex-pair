@@ -30,5 +30,6 @@
   "long_run_bullet": "default backend is `exec`; pass `--backend app-server` at launch when mid-turn `steer`/`interrupt` is needed, and `--idle-timeout <sec>` on hang-prone runs.",
   "steer_wait_hint": ", steer,",
   "step4_failure_trigger": "non-zero exit or sandbox-blocked render/visual QA",
-  "cost_note": ""
+  "cost_note": "",
+  "recommended_hosts": "Antigravity (`~/.gemini/config/skills/codex-pair`), Claude Code (`~/.claude/skills/codex-pair`)"
 }

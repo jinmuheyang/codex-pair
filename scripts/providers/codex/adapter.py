@@ -26,6 +26,7 @@ from pair_core.common import (
     truncate_utf8_bytes,
 )
 from pair_core.contract import ExitCode, ProviderCapabilities
+from pair_core.doctor import ProviderDoctorConfig, run_doctor
 from pair_core.git_ops import (
     create_managed_worktree,
     format_git_diff_summary,
@@ -57,6 +58,7 @@ from .config import (
     HEADLESS_BLOCKED_PLUGIN_NAMES,
     PROVIDER,
     find_codex_bin,
+    inspect_config,
     is_active_writer_locked,
     parse_toml_text,
     preflight_network_check,
@@ -115,8 +117,10 @@ __all__ = [
     "find_latest_run_dir",
     "format_event_line",
     "format_git_diff_summary",
+    "get_doctor_config",
     "get_ops_config",
     "ground_review_findings",
+    "inspect_config",
     "inspect_tracked_worktrees",
     "is_active_writer_locked",
     "load_prompt",
@@ -166,6 +170,23 @@ def get_ops_config() -> ProviderOpsConfig:
         extract_session_id=extract_thread_id,
         format_event_line=format_event_line,
         normalize_usage_totals=normalize_usage_totals,
+    )
+
+
+def get_doctor_config() -> ProviderDoctorConfig:
+    """Return shared `pair_core.doctor` configuration for Codex."""
+    return ProviderDoctorConfig(
+        provider=PROVIDER,
+        display_name=CAPABILITIES.display_name,
+        cli_name="codex",
+        bin_flag="--codex-bin",
+        find_bin=find_codex_bin,
+        preflight_network=preflight_network_check,
+        inspect_config=inspect_config,
+        install_hint=(
+            "Install OpenAI Codex CLI (e.g. `npm i -g @openai/codex` or ChatGPT/Codex desktop app), "
+            "or pass --codex-bin / set CODEX_BIN."
+        ),
     )
 
 
@@ -446,6 +467,18 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     p_prune.add_argument("--keep", type=int, default=20, help="Always keep at least the N newest runs (default: 20).")
     p_prune.add_argument("--dry-run", action="store_true", help="Preview runs to prune without deleting.")
 
+    p_doctor = subparsers.add_parser(
+        "doctor",
+        help="Read-only check of Codex CLI binary, config, state roots, and optional network reachability.",
+    )
+    p_doctor.add_argument(
+        "--codex-bin",
+        default=None,
+        help="Explicit path to codex CLI binary (defaults to CODEX_BIN / PATH / standard locations).",
+    )
+    p_doctor.add_argument("--network", action="store_true", help="Also run read-only HTTPS preflight check.")
+    p_doctor.add_argument("--json", action="store_true", help="Output diagnostics as JSON.")
+
     return parser
 
 
@@ -483,6 +516,13 @@ def main(
             return run_worktrees(args, ops_cfg)
         if args.action == "prune":
             return run_prune(args, ops_cfg)
+        if args.action == "doctor":
+            return run_doctor(
+                args,
+                {PROVIDER: get_doctor_config()},
+                entrypoint=entrypoint,
+                multi_provider=False,
+            )
         return run_execution(args, entrypoint=entrypoint, prefix_args=prefix_args)
     except SystemExit as exc:
         code = exc.code

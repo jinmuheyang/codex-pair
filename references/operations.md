@@ -14,6 +14,7 @@ Use only when the user asks to check progress, redirect an active turn, or stop 
 
 State defaults to `~/.cli-pair/{runs,worktrees}/codex`; see `codex_run.py <subcommand> --help` for path/env overrides (legacy `~/.gemini/codex-pair-*` directories are never touched automatically).
 
+- **Diagnose environment & config (read-only)**: `codex_run.py doctor [--network] [--json]`
 - **List sessions & token usage**: `codex_run.py runs`
 - **Audit lingering worktrees**: `codex_run.py worktrees --existing-only` (remove via `worktree.md` Guardrail 4)
 - **Clean old finished archives**: `codex_run.py prune --dry-run` (active runs and runs with active managed worktrees are untouched)

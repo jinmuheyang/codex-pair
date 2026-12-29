@@ -39,22 +39,25 @@ Once installed, just ask your host agent in natural language:
 
 ## Installation
 
-Clone into your host agent's skills directory:
+**Ask your agent (fastest):**
+
+> Read `https://raw.githubusercontent.com/jinmuheyang/codex-pair/main/INSTALL_FOR_AGENTS.md` (or local [`INSTALL_FOR_AGENTS.md`](./INSTALL_FOR_AGENTS.md)) and follow its steps to install and verify `codex-pair`.
+
+**Or install directly:**
 
 ```bash
-# Antigravity
-git clone https://github.com/jinmuheyang/codex-pair.git ~/.gemini/config/skills/codex-pair
-
-# Claude Code
-git clone https://github.com/jinmuheyang/codex-pair.git ~/.claude/skills/codex-pair
-
 # Generic skills installer
 npx skills add jinmuheyang/codex-pair --skill codex-pair
+
+# Manual git clone into your host agent's skills directory
+git clone https://github.com/jinmuheyang/codex-pair.git ~/.gemini/config/skills/codex-pair  # Antigravity
+git clone https://github.com/jinmuheyang/codex-pair.git ~/.claude/skills/codex-pair         # Claude Code
 ```
 
-Verify CLI discovery and flags with a dry run (no live execution, no files created):
+Verify CLI discovery, config health, and flags read-only (no live execution, no files created):
 
 ```bash
+python3 <skill_dir>/scripts/codex_run.py doctor
 python3 <skill_dir>/scripts/codex_run.py start --cwd /tmp --dry-run
 ```
 
@@ -63,6 +66,9 @@ python3 <skill_dir>/scripts/codex_run.py start --cwd /tmp --dry-run
 Your agent normally invokes these automatically, or you can inspect and manage runs yourself:
 
 ```bash
+# Read-only health check (add --network for HTTPS preflight, --json for machine output)
+python3 <skill_dir>/scripts/codex_run.py doctor
+
 # Watch the latest active run live (0 tokens; Ctrl+C leaves the run alive)
 python3 <skill_dir>/scripts/codex_run.py watch
 
@@ -84,10 +90,11 @@ See [GUIDE.md](./GUIDE.md) for the full usage guide (in Chinese), including deta
 ## Bundle Structure
 
 - [SKILL.md](./SKILL.md) — Core skill definition and workflow
+- [INSTALL_FOR_AGENTS.md](./INSTALL_FOR_AGENTS.md) — Agent-driven installation and verification steps
 - [GUIDE.md](./GUIDE.md) — Detailed practical usage guide (Chinese)
 - [references/](./references/) — Protocol guides (`review.md`, `peer.md`, `worktree.md`, `operations.md`)
 - [schemas/](./schemas/) — JSON Schemas for structured `review` and `task` receipts
-- [scripts/codex_run.py](./scripts/codex_run.py) — Executable CLI entrypoint (`start`, `resume`, `fork`, `watch`, `status`, `steer`, `interrupt`, `runs`, `worktrees`, `prune`)
+- [scripts/codex_run.py](./scripts/codex_run.py) — Executable CLI entrypoint (`start`, `resume`, `fork`, `watch`, `status`, `steer`, `interrupt`, `runs`, `worktrees`, `prune`, `doctor`)
 - `scripts/pair_core/` & `scripts/providers/codex/` — Self-contained Python stdlib runtime
 
 Built from the [`jinmuheyang/cli-pair`](https://github.com/jinmuheyang/cli-pair) monorepo (where the full test suite and build tooling live).
