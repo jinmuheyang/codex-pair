@@ -1,31 +1,31 @@
 # Live Control, Maintenance & Recovery
 
-On-demand reference for mid-turn `--backend app-server` control, run/worktree maintenance, sandbox-blocked visual QA, and failure recovery. Run `codex_run.py <subcommand> --help` for exact flags (both `--thread-id` and `--session-id` are accepted on `resume`/`fork`).
+On-demand reference for live inspection/control, run/worktree maintenance, sandbox-blocked visual QA, and failure recovery. Run `codex_run.py <subcommand> --help` for full flags (both `--thread-id` and `--session-id` are accepted on `resume`/`fork`).
 
-## Mid-Turn Control (`--backend app-server`)
+## Live Inspection & Mid-Turn Control
 
 Use only when the user asks to check progress, redirect an active turn, or stop early:
 
-- **Inspect progress**: `codex_run.py status`
-- **Redirect mid-turn**: `codex_run.py steer --message "..."` (supports `--message-file` and repeatable `--image`)
-- **Stop early**: `codex_run.py interrupt` — the `interrupt` command itself returns `0` on success / `1` on failure; the original interrupted `start`/`resume`/`fork` process exits with code `5` while preserving `thread_id` and logs for `resume`.
+- **Inspect progress** (works on `exec`, `app-server`, and completed runs): `codex_run.py status` (or `codex_run.py watch --no-follow` for a one-shot event dump; live `watch` blocks, so reserve interactive tailing for the user's terminal or approved `--watch-terminal`).
+- **Redirect mid-turn** (requires `--backend app-server` at launch): `codex_run.py steer --message "..."` (supports `--message-file` and repeatable `--image`).
+- **Stop early** (requires `--backend app-server` at launch): `codex_run.py interrupt` — the interrupted run exits `5` while preserving `thread_id` and logs for `resume`.
 
 ## Session, Worktree & Archive Maintenance
 
-Run archives and wrapper-managed worktrees default to `~/.cli-pair/runs/codex` and `~/.cli-pair/worktrees/codex` (overridable in precedence order via `--runs-root` / `--worktrees-root`, `CODEX_PAIR_RUNS_ROOT` / `CODEX_PAIR_WORKTREES_ROOT`, `CLI_PAIR_RUNS_ROOT` / `CLI_PAIR_WORKTREES_ROOT`, or `CLI_PAIR_HOME`). Pre-existing legacy `~/.gemini/codex-pair-*` directories are never moved or deleted automatically; pass `CODEX_PAIR_RUNS_ROOT=~/.gemini/codex-pair-runs` to inspect or prune them.
+State defaults to `~/.cli-pair/{runs,worktrees}/codex`; see `codex_run.py <subcommand> --help` for path/env overrides (legacy `~/.gemini/codex-pair-*` directories are never touched automatically).
 
 - **List sessions & token usage**: `codex_run.py runs`
-- **Audit lingering worktrees**: `codex_run.py worktrees`
-- **Clean old finished archives**: `codex_run.py prune` (preview with `--dry-run`; active runs and runs with active managed worktrees are untouched)
-- **Live event viewer**: `codex_run.py watch` (zero token cost)
+- **Audit lingering worktrees**: `codex_run.py worktrees --existing-only` (remove via `worktree.md` Guardrail 4)
+- **Clean old finished archives**: `codex_run.py prune --dry-run` (active runs and runs with active managed worktrees are untouched)
 
 ## Sandbox-Blocked Render / Visual QA
 
-When a render step is blocked by the sandbox (e.g., headless Chrome PDF export), keep Codex **headless**: have Codex produce the source artifact, run the render command from the host agent, then `resume --image <png>` to close visual QA.
+When a render step is blocked by the sandbox (e.g., headless Chrome PDF export), keep Codex **headless**: have Codex produce the source artifact, run the render command from the host agent, then run `codex_run.py resume --cwd <project> --thread-id <UUID> --image <png> --prompt-file <file>` to close visual QA.
 
 ## Recovery
 
-- **Recursion / self-call guard blocked (exit code `2`)**: hop-1 host self-detection (`CODEX_SHELL` / `CODEX_THREAD_ID`) and `PAIR_CALL_STACK` / `PAIR_MAX_DEPTH` prevent nested Codex calls by default. Stop and obtain explicit user approval before passing `--allow-nested`.
-- **Preflight / network failure (exit code `3`)**: check network connectivity and auth first; pass `--no-preflight` only for custom proxy or offline-gateway setups.
-- **`locked_by_desktop` (exit code `4`)**: ChatGPT/Codex desktop holds the thread's `active writer` lock. Pause and ask the user to switch away from or close that thread in the desktop app, then retry `resume` on the same `thread_id`.
-- **Idle hang (`--idle-timeout`, exit code `1`)**: aborts cleanly after silent seconds while preserving `thread_id` and logs; inspect `stderr.log` and `events.jsonl` before deciding to `resume` or `start` fresh.
+- **Exit `1` (error, `timeout`, or `idle_timeout`)**: inspect `stderr.log` and `events.jsonl` in the run directory; `resume` with the preserved `thread_id` (re-pass `--mode read-only` if the original run was read-only) or distill verified progress into a fresh `start`.
+- **Exit `2` (usage/config error or recursion guard — no `run_dir` created)**: check stderr. If blocked by hop-1 self-detection (`CODEX_SHELL` / `CODEX_THREAD_ID`) or `PAIR_CALL_STACK` / `PAIR_MAX_DEPTH`, stop and obtain explicit user approval before passing `--allow-nested`.
+- **Exit `3` (preflight / network error)**: preflight failures exit before creating a `run_dir`; check network connectivity and auth first, and pass `--no-preflight` only for custom proxy or offline-gateway setups.
+- **Exit `4` (`locked_by_desktop`)**: ChatGPT/Codex desktop holds the thread's active writer lock. Ask the user to switch away from or close that thread in the desktop app, then retry `resume` on the same `thread_id`.
+- **Exit `5` (`interrupted`)**: graceful interrupt; `thread_id` and logs are intact for `resume` (re-pass `--mode read-only` if the original run was read-only).

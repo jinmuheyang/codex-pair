@@ -1,26 +1,26 @@
 # Blind Peer Collaboration
 
-Branch delta for equal-footing second-model collaboration: joint architectural design, doc/spec/rule co-review, and open-ended trade-offs. Uses `codex_run.py` as a freeform Markdown transport in a **fresh thread** (`start`).
+Branch delta for equal-footing second-model collaboration: joint architectural design, doc/spec/rule co-review, and open-ended trade-offs. Uses `codex_run.py` as a freeform Markdown transport in a **fresh thread** (`start`). For structured bug-finding code/diff audits, switch to [`review.md`](review.md).
 
 ## 1. Blind First Pass (Setup, Prompt & Dispatch Delta)
 
 Work **blind** on the first pass so neither model anchors the other:
 
-1. **Record the host's independent position**: write the host agent's own brief initial assessment to `<scratch>/<task>_host_draft.md` before drafting the blind prompt.
-2. **Write the blind prompt**: give Codex only the user's raw goal, context, stated constraints, **sparse pointers** (absolute paths when files span directories) to every file in scope, and an explicit invitation to analyze independently, challenge premises, surface blind spots, and name concrete trade-offs — keeping the host's draft conclusions strictly out of the prompt.
+1. **Record the host's independent position**: write the host agent's independent position — covering your own stance, key risks/blind spots, and concrete trade-offs — to `<scratch>/<task>_host_draft.md` before drafting the blind prompt.
+2. **Write the blind prompt**: give Codex only the user's raw goal, context, stated constraints, **sparse pointers** (absolute paths when files span directories) to every file in scope, and an explicit invitation to analyze independently, challenge premises, surface blind spots, and name concrete trade-offs — keeping the host's draft conclusions out of the prompt. For multi-directory or large-doc co-reviews, instruct Codex to use targeted search (`Grep`/`rg`) and bounded line-range reads rather than loading entire large files into context.
 3. **Dispatch flags**: add `--mode read-only` to `codex_run.py start` for freeform Markdown output (omit `--receipt`). Keep default thread persistence so cross-examination `resume` remains available; add `--ephemeral` only for quick one-shot queries needing no follow-up.
 
-**Done when** the host's independent draft is saved in scratch, the Codex prompt conveys full problem context and **sparse pointers** with zero draft conclusions, and the run launches via `start --mode read-only`.
+**Done when** the host's independent draft is saved in scratch, the prompt for Codex conveys full problem context and **sparse pointers** with zero draft conclusions, and the run launches via `start --mode read-only`.
 
 ## 2. Optional Cross-Examination (1 Round Max)
 
 Compare Codex's independent reply against `<task>_host_draft.md`:
 
 - **Aligned or complementary**: proceed directly to Step 3 synthesis.
-- **Substantive disagreement or tension**: run one `resume` turn on the same `thread_id` sharing the host agent's contrasting position and rationale; ask Codex to steelman/rebut with concrete evidence, explicitly state which new evidence changed its judgment and which did not (with rationale), and revise only where evidence outweighs its view.
+- **Substantive disagreement or tension**: run one `codex_run.py resume --mode read-only` turn on the same thread (via `--thread-id`) sharing the host agent's contrasting position and rationale; ask Codex to steelman/rebut with concrete evidence, explicitly state which new evidence changed its judgment and which did not (with rationale), and revise only where evidence outweighs its view.
 - **New option surfaced in round 2**: surface the newly proposed option and open questions in Step 3 so the user decides whether to run an extra round.
 
-**Done when** alignment is confirmed or the single cross-examination round completes.
+**Done when** every major point in Codex's reply is compared point-by-point against `<task>_host_draft.md`, and either positions align/complement each other or the single `resume --mode read-only` cross-examination round completes.
 
 ## 3. Fact-Check & Dual-Perspective Synthesis (Steps 4–5)
 

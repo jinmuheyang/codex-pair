@@ -1,28 +1,43 @@
 # codex-pair
 
-Host-agnostic skill for pairing any orchestrator agent (Antigravity, Claude Code, or other shell-capable hosts) with local OpenAI Codex CLI (`codex exec` / `resume` / `fork` and `app-server`) across both **Delegation** (heavy coding, test-guarded fix loops, code/diff audits, `--worktree` isolation, two-tier multi-wave workflows) and **Peer Collaboration** (unanchored joint design, doc/rule co-review, and cross-examined second opinions) with zero polling.
+Pair your AI coding agent (Antigravity, Claude Code, or any shell-capable host) with local **OpenAI Codex CLI** — zero external dependencies, zero polling.
 
-## Highlights
+> **Using more than one CLI?** If you also pair with Claude Code or Antigravity CLI, check out the unified [`cli-pair`](https://github.com/jinmuheyang/cli-pair) skill to manage all three from a single installation.
 
-- **Dual-mode collaboration**:
-  - **Delegation mode**: Host agent handles exploration, architecture, blueprints, verification, and Git merging while dispatching well-specified heavy coding/migrations, test-guarded fix loops, independent or adversarial `read-only` code/diff reviews, and parallel `--worktree` tracks to Codex CLI.
-  - **Peer mode**: Treats Codex as an equal second model for joint design, doc/rule co-review, and open-ended trade-offs — using **unanchored framing** (no pre-locked blueprint or conclusion leakage), freeform Markdown output (no bug-audit schema), an automatic max-1-round `resume` cross-examination when substantive divergences appear, and transparent consensus/divergence synthesis.
-- **Auto CLI discovery & flexible config**: Finds `codex` from `--codex-bin`, `CODEX_BIN`, `PATH`, `/Applications/ChatGPT.app`, `/Applications/Codex.app`, Homebrew, or Windows install paths; inherits `~/.codex/config.toml` defaults (with a pure-stdlib TOML parser fallback for Python 3.9/3.10) while supporting `--model`, `--effort`, `--profile`, repeatable `-c/--config` overrides (with profile/override-aware network preflight), opt-in `--trust`, and multimodal `--image` attachments.
-- **Dual execution backends (`exec` & `app-server`) + wrapper-managed `--worktree` + `fork`**: Defaults to zero-polling `codex exec` (`start` / `resume` / `fork`; accepts both `--thread-id` and `--session-id` alias on `resume`/`fork`), and optionally runs over `codex app-server --stdio` with a local atomic control channel for live mid-turn `status`, `steer` (with optional `--image`), and `interrupt`. Wrapper-managed detached Git worktrees (`~/.cli-pair/worktrees/codex/`) work across **both** `exec` and `app-server` with zero concurrent path ambiguity, plus optional `--idle-timeout` silence hang protection.
-- **Schema-validated JSON receipts, review grounding & automatic diff summaries**: Supports `--receipt review` (code/diff audits) / `--receipt task` (or custom `--output-schema`) with stdlib JSON Schema validation (`receipt_valid` + `receipt_errors`), runs a zero-token file/line grounding pre-check on review findings (`grounding_warnings`), and prints an automatic `=== GIT DIFF SUMMARY ===` on write/worktree runs.
-- **Quiet, lock-safe & headless-isolated**: Disables configured desktop GUI / browser-control plugins and MCPs (`cua_repl`, `node_repl`, `browser`, `chrome`, `chrome-internal`, `chrome-dev`, `computer-use`, `unified-computer-use`, `record-and-replay`) per run by default (opt-in `--allow-desktop`) so background runs never hijack keyboard/mouse or foreground Chrome; keeps `watch` terminal popups opt-in (`--watch-terminal`), exposes `runs` (with normalized token usage), `worktrees` (lingering/dirty worktree audit), and `prune` for managing concurrent/archived runs, and detects desktop `active writer` lock collisions (`exit code 4`) during `resume` loops.
-- **Two-tier worktree orchestration**: Supports lightweight Tier 1 uncommitted worktree patches and Tier 2 DAG-scheduled multi-wave execution on a dedicated local integration branch.
-- **Clean user-facing reporting**: Focuses final replies on code changes, verified findings, dual-perspective synthesis, and decisions needed from the user while keeping low-level orchestration metadata out of the way.
+## What You Can Do
+
+- **Heavy coding & migrations**: Let your host agent explore the codebase and lock down the blueprint, then delegate multi-file edits to Codex and verify the diff and tests.
+- **Test-guarded fix loops**: Hand failing tests to Codex and iterate via `resume` until everything passes with assertions intact.
+- **Independent read-only code reviews (`standard` or `adversarial`)**: Get a fresh, read-only audit of code or diffs with schema-validated JSON findings and automatic file/line verification.
+- **Blind peer collaboration**: Get an unanchored second opinion on architecture, RFCs, or agent rules — both models write independent views first, cross-examine substantive disagreements in at most one follow-up round, and synthesize consensus vs. trade-offs.
+- **Isolated parallel Git worktrees**: Run side tracks or multi-wave dependent changes in managed detached worktrees without touching your main working tree until you approve.
+
+## Example Prompts
+
+Once installed, just ask your host agent in natural language:
+
+- *"Lock the interfaces first, then use `codex-pair` to have Codex implement the refactor and verify the diff and tests."*
+- *"Use `codex-pair` to run a read-only adversarial review on my current branch diff and verify each finding against the code."*
+- *"Do a blind peer review of `AGENTS.md` with Codex — think independently first, cross-examine any disagreements, and summarize the trade-offs."*
+- *"Split tasks A and B into parallel `--worktree` Codex runs and show me both diffs before applying."*
+
+## Key Features & Safety Defaults
+
+- **Automatic CLI & config discovery**: Finds `codex` from `PATH`, `/Applications/ChatGPT.app`, `/Applications/Codex.app`, Homebrew, or Windows install paths (or `--codex-bin` / `CODEX_BIN`), and inherits `~/.codex/config.toml` defaults with per-run overrides (`--model`, `--effort`, `--profile`, `-c`, `--image`).
+- **Full session lifecycle**: Supports `start`, `resume`, and `fork` (`--thread-id` or `--session-id`), plus optional `--backend app-server` for live mid-turn `status`, `steer` (with optional `--image`), and graceful `interrupt` (exit `5`).
+- **Structured receipts & diff summaries**: Supports `--receipt review`, `--receipt task`, or custom `--output-schema` with JSON Schema validation, file/line grounding checks on reviews, and automatic `=== GIT DIFF SUMMARY ===` on write runs.
+- **Headless & lock-safe by default**: Disables desktop/browser control plugins and MCPs per run so background tasks never hijack your keyboard, mouse, or active browser (opt in with `--allow-desktop`), detects Codex desktop active-writer lock collisions (exit `4`), and blocks accidental self-nesting unless `--allow-nested` is approved.
+- **Clean shared state**: Archives and managed worktrees default to `~/.cli-pair/runs/codex` and `~/.cli-pair/worktrees/codex` (overridable via `--runs-root` / `--worktrees-root`, `CODEX_PAIR_*`, `CLI_PAIR_*`, or `CLI_PAIR_HOME`). Existing legacy `~/.gemini/codex-pair-*` directories are never moved or deleted.
 
 ## Requirements
 
-- **Python 3.9+** (standard library only; no third-party pip packages required)
+- **Python 3.9+** (standard library only; no `pip install` required)
 - **OpenAI Codex CLI** installed locally (standalone `codex` or bundled inside `ChatGPT.app` / `Codex.app`) and signed in
-- **Git** (required only when using `--worktree` or Tier 2 branch orchestration)
+- **Git** (optional; required only for `--worktree` workflows)
 
 ## Installation
 
-Clone this repository directly into your host's skills directory (or symlink from a shared clone):
+Clone into your host agent's skills directory:
 
 ```bash
 # Antigravity
@@ -30,27 +45,47 @@ git clone https://github.com/jinmuheyang/codex-pair.git ~/.gemini/config/skills/
 
 # Claude Code
 git clone https://github.com/jinmuheyang/codex-pair.git ~/.claude/skills/codex-pair
+
+# Generic skills installer
+npx skills add jinmuheyang/codex-pair --skill codex-pair
 ```
 
-Run archives and managed worktrees default to `~/.cli-pair/runs/codex` and `~/.cli-pair/worktrees/codex` (shared seamlessly with the unified `cli-pair` bundle). Override via CLI flags (`--runs-root` / `--worktrees-root`), provider env vars (`CODEX_PAIR_RUNS_ROOT` / `CODEX_PAIR_WORKTREES_ROOT`), unified env vars (`CLI_PAIR_RUNS_ROOT` / `CLI_PAIR_WORKTREES_ROOT`), or `CLI_PAIR_HOME`. Pre-existing legacy `~/.gemini/codex-pair-*` directories are never moved or deleted automatically. Built-in hop-1 host self-detection (`CODEX_SHELL` / `CODEX_THREAD_ID`) and `PAIR_CALL_STACK` guard block accidental Codex-in-Codex nesting unless `--allow-nested` is passed explicitly.
-
-Verify CLI discovery and flags with a dry run, and run the offline unit test suite:
+Verify CLI discovery and flags with a dry run (no live execution, no files created):
 
 ```bash
-<skill_dir>/scripts/codex_run.py start --cwd /tmp --dry-run
-python3 -m unittest discover -s <skill_dir>/tests -v
+python3 <skill_dir>/scripts/codex_run.py start --cwd /tmp --dry-run
 ```
 
-## Repository Structure
+## Manual CLI Quick Reference
 
-- [SKILL.md](./SKILL.md) — Core skill definition, dual-mode dispatch gate, thread isolation, and zero-polling workflow
-- [references/peer.md](./references/peer.md) — Progressive-disclosure reference for blind peer collaboration (persisted independent draft, optional 1-round cross-examination, consensus/divergence synthesis)
-- [references/review.md](./references/review.md) — Progressive-disclosure reference for standard & adversarial `read-only` code/diff reviews and finding verification
-- [references/worktree.md](./references/worktree.md) — Progressive-disclosure reference for `--worktree` guardrails and Tier 1 / Tier 2 multi-wave DAG orchestration
-- [references/operations.md](./references/operations.md) — Progressive-disclosure reference for `app-server` live control (`status`/`steer`/`interrupt`), run/worktree maintenance (`runs`/`worktrees`/`prune`), and lock/timeout recovery
-- [schemas/review-receipt.json](./schemas/review-receipt.json) — Strict JSON Schema for structured code review receipts (with `confidence` and `end_line`)
-- [schemas/task-receipt.json](./schemas/task-receipt.json) — Strict JSON Schema for structured coding/fix task receipts
-- [GUIDE.md](./GUIDE.md) — Practical usage guide (scenarios, defaults, pitfalls, and terminal quick reference in Chinese)
-- [scripts/codex_run.py](./scripts/codex_run.py) — Thin executable CLI entrypoint (`start`, `resume`, `fork`, `watch`, `status`, `steer`, `interrupt`, `runs`, `worktrees`, `prune`)
-- [scripts/pair_core/](./scripts/pair_core/) — Shared stdlib-only core library (`contract.py`, `common.py`, `git_ops.py`, `receipts.py`, `ops.py`, `watch.py`)
-- [scripts/providers/codex/](./scripts/providers/codex/) — Codex provider adapter (`adapter.py`, `config.py`, `events.py`, `exec_backend.py`, `app_server.py`, `runner.py`)
+Your agent normally invokes these automatically, or you can inspect and manage runs yourself:
+
+```bash
+# Watch the latest active run live (0 tokens; Ctrl+C leaves the run alive)
+python3 <skill_dir>/scripts/codex_run.py watch
+
+# Check current status, active runs, or managed worktrees
+python3 <skill_dir>/scripts/codex_run.py status
+python3 <skill_dir>/scripts/codex_run.py runs --active
+python3 <skill_dir>/scripts/codex_run.py worktrees --existing-only
+
+# Steer or gracefully interrupt a running --backend app-server task
+python3 <skill_dir>/scripts/codex_run.py steer --message "Keep the public API signature unchanged"
+python3 <skill_dir>/scripts/codex_run.py interrupt
+
+# Preview pruning run archives older than 14 days (keeping the newest 20)
+python3 <skill_dir>/scripts/codex_run.py prune --days 14 --keep 20 --dry-run
+```
+
+See [GUIDE.md](./GUIDE.md) for the full usage guide (in Chinese), including detailed scenarios, defaults, troubleshooting, and exit codes.
+
+## Bundle Structure
+
+- [SKILL.md](./SKILL.md) — Core skill definition and workflow
+- [GUIDE.md](./GUIDE.md) — Detailed practical usage guide (Chinese)
+- [references/](./references/) — Protocol guides (`review.md`, `peer.md`, `worktree.md`, `operations.md`)
+- [schemas/](./schemas/) — JSON Schemas for structured `review` and `task` receipts
+- [scripts/codex_run.py](./scripts/codex_run.py) — Executable CLI entrypoint (`start`, `resume`, `fork`, `watch`, `status`, `steer`, `interrupt`, `runs`, `worktrees`, `prune`)
+- `scripts/pair_core/` & `scripts/providers/codex/` — Self-contained Python stdlib runtime
+
+Built from the [`jinmuheyang/cli-pair`](https://github.com/jinmuheyang/cli-pair) monorepo (where the full test suite and build tooling live).
