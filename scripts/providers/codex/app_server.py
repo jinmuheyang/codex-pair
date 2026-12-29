@@ -88,7 +88,7 @@ def run_app_server_backend(
         "source_thread_id": args.thread_id if args.action == "fork" else None,
         "turn_id": None,
         "turn_status": None,
-        "current_step": "初始化 app-server",
+        "current_step": "initializing app-server",
         "events_count": 0,
         "usage": None,
         "error_events": [],
@@ -268,14 +268,14 @@ def run_app_server_backend(
                         if tid:
                             with state_lock:
                                 state["thread_id"] = tid
-                                state["current_step"] = "会话已建立"
+                                state["current_step"] = "session initialized"
                     elif method == "turn/started":
                         turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
                         tid_turn = turn.get("id")
                         with state_lock:
                             if isinstance(tid_turn, str) and tid_turn:
                                 state["turn_id"] = tid_turn
-                            state["current_step"] = "思考/规划"
+                            state["current_step"] = "planning"
                     elif method == "item/agentMessage/delta":
                         item_id = str(params.get("itemId") or "default")
                         delta = str(params.get("delta") or "")
@@ -288,9 +288,9 @@ def run_app_server_backend(
                         itype = str(item.get("type") or "step")
                         with state_lock:
                             if itype == "commandExecution":
-                                state["current_step"] = f"执行命令: {_one_line(str(item.get('command') or ''), 60)}"
+                                state["current_step"] = f"running: {_one_line(str(item.get('command') or ''), 60)}"
                             else:
-                                state["current_step"] = f"执行 {itype}"
+                                state["current_step"] = f"running {itype}"
                     elif method == "item/completed":
                         item = params.get("item") if isinstance(params.get("item"), dict) else {}
                         itype = str(item.get("type") or "step")
@@ -305,7 +305,7 @@ def run_app_server_backend(
                             elif itype == "commandExecution":
                                 cmd_str = str(item.get("command") or "")
                                 ec = item.get("exitCode")
-                                state["current_step"] = "思考/规划下一步"
+                                state["current_step"] = "planning"
                                 record_recent(f"cmd(exit={ec}): {cmd_str}")
                             elif itype == "fileChange":
                                 changes = item.get("changes")
@@ -315,10 +315,10 @@ def run_app_server_backend(
                                             p_str = str(ch["path"])
                                             if p_str not in state["changed_files"]:
                                                 state["changed_files"].append(p_str)
-                                state["current_step"] = "思考/规划下一步"
+                                state["current_step"] = "planning"
                                 record_recent(f"fileChange: {len(state['changed_files'])} file(s)")
                             elif itype == "reasoning":
-                                state["current_step"] = "思考中"
+                                state["current_step"] = "thinking"
                     elif method == "thread/tokenUsage/updated":
                         tu = params.get("tokenUsage")
                         if isinstance(tu, dict):
@@ -468,7 +468,7 @@ def run_app_server_backend(
                             rpc_call("turn/interrupt", {"threadId": tid, "turnId": turn_id}, timeout=15.0)
                             with state_lock:
                                 state["interrupt_requested"] = True
-                                state["current_step"] = "正在中断"
+                                state["current_step"] = "interrupting"
                                 record_recent("interrupt requested")
                             append_synthetic_event(
                                 {

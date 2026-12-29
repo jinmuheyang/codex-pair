@@ -318,7 +318,7 @@ def run_status(args: argparse.Namespace, config: ProviderOpsConfig) -> int:
     # Fallback read-only status for non-steerable runs
     events_path = run_dir / "events.jsonl"
     events_count = 0
-    current_step = "等待响应"
+    current_step = "waiting"
     sid = _pick_session_id(live)
     seen_cost = _pick_cost_usd(live)
     if events_path.exists():

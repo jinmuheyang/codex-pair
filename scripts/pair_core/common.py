@@ -375,7 +375,9 @@ def _one_line(text: str, limit: int = 160) -> str:
     collapsed = " ".join(text.split())
     if len(collapsed) <= limit:
         return collapsed
-    return collapsed[: max(0, limit - 1)] + "…"
+    if limit <= 3:
+        return collapsed[: max(0, limit)]
+    return collapsed[: limit - 3] + "..."
 
 
 def _pid_alive_win32(

@@ -7,6 +7,7 @@ to `stderr`, keeping `stdout` strictly reserved for the final structured run sum
 from __future__ import annotations
 
 import datetime as dt
+import io
 import json
 import os
 import re
@@ -19,6 +20,17 @@ from pathlib import Path
 from typing import Any, Optional, TextIO
 
 from .common import _one_line
+from .log_format import (
+    adapt_log_lines,
+    format_log_body,
+    format_log_line,
+    redact_preview_text,
+    sanitize_for_stream,
+    strip_terminal_controls,
+    supports_color,
+    supports_unicode,
+    write_line_safe,
+)
 from .watch import format_watch_command
 
 PROGRESS_MODES: tuple[str, ...] = ("compact", "full", "off")
@@ -43,23 +55,6 @@ _BOILERPLATE_LINE_RE = re.compile(
 )
 _BOILERPLATE_PREFIX_RE = re.compile(
     r"^(?:(?:set\s+-[a-zA-Z]+(?:\s+\S+)?|printf\s+['\"]%s\\n['\"]\s+['\"]---[^'\"]*---['\"]|echo\s+['\"]---[^'\"]*---['\"])\s*;\s*)+"
-)
-
-# Secret redaction patterns applied to every command / error preview before writing to stderr
-_URL_WITH_CREDS_OR_QUERY_RE = re.compile(r"(https?://)([^\s'\"`]+)")
-_AUTH_HEADER_RE = re.compile(
-    r"(?i)(\bauthorization\s*:\s*)(?:(?:bearer|basic|token)\s+)?([^\s'\"`]+)"
-)
-_BEARER_TOKEN_RE = re.compile(r"(?i)\b(bearer|basic)\s+([A-Za-z0-9._~+/=-]{6,})")
-_SECRET_ENV_ASSIGN_RE = re.compile(
-    r"\b([A-Za-z_][A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|COOKIE|CREDENTIAL)[A-Za-z0-9_]*)=('[^']*'|\"[^\"]*\"|\S+)",
-    re.IGNORECASE,
-)
-_SECRET_FLAG_VALUE_RE = re.compile(
-    r"(?i)((?:--?(?:token|api[-_]?key|secret|password|passwd|auth|cookie|header|user)|(?<!\w)-[Hu])(?:\s+|=))('[^']*'|\"[^\"]*\"|\S+)"
-)
-_KNOWN_TOKEN_PREFIX_RE = re.compile(
-    r"\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|AIza[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})"
 )
 
 EventFormatter = Callable[[dict[str, Any], str], tuple[Optional[str], Optional[str]]]
@@ -102,41 +97,6 @@ def _format_count_short(value: Any) -> str:
     if value >= 1_000:
         return f"{value / 1_000:.1f}k"
     return str(value)
-
-
-def _sanitize_url_match(match: re.Match[str]) -> str:
-    scheme = match.group(1)
-    rest = match.group(2)
-    # Strip trailing punctuation not part of the URL
-    trailing = ""
-    while rest and rest[-1] in "),;":
-        trailing = rest[-1] + trailing
-        rest = rest[:-1]
-    authority_and_path = rest.split("?", 1)[0].split("#", 1)[0]
-    had_query_or_frag = ("?" in rest) or ("#" in rest)
-    if "/" in authority_and_path:
-        authority, path = authority_and_path.split("/", 1)
-        path_part = "/" + path
-    else:
-        authority, path_part = authority_and_path, ""
-    if "@" in authority:
-        host_part = authority.rsplit("@", 1)[1]
-        authority = f"<redacted>@{host_part}"
-    suffix = "?<redacted>" if had_query_or_frag else ""
-    return f"{scheme}{authority}{path_part}{suffix}{trailing}"
-
-
-def redact_preview_text(text: str) -> str:
-    """Redact credentials, bearer/API tokens, sensitive flag values, and URL secrets from previews."""
-    if not text:
-        return ""
-    out = _URL_WITH_CREDS_OR_QUERY_RE.sub(_sanitize_url_match, text)
-    out = _AUTH_HEADER_RE.sub(r"\1<redacted>", out)
-    out = _SECRET_FLAG_VALUE_RE.sub(r"\1<redacted>", out)
-    out = _SECRET_ENV_ASSIGN_RE.sub(r"\1=<redacted>", out)
-    out = _BEARER_TOKEN_RE.sub(r"\1 <redacted>", out)
-    out = _KNOWN_TOKEN_PREFIX_RE.sub("<redacted>", out)
-    return out
 
 
 def _strip_shell_wrapper(cmd: str) -> str:
@@ -246,32 +206,32 @@ def _summarize_usage_fragment(usage: Any, cost_usd: Any = None) -> str:
     return " ".join(parts)
 
 
-def classify_compact_event(
+def classify_compact_event_tagged(
     provider: str,
     obj: dict[str, Any],
     *,
     cwd: Path | None = None,
-) -> tuple[str, str | None, str | None]:
-    """Classify a raw JSONL event for `compact` progress mode.
+) -> tuple[str, str | None, str | None, str | None]:
+    """Classify a raw JSONL event for `compact` progress mode as `(kind, tag, detail, step_hint)`.
 
-    Returns `(kind, text_without_ts, step_hint)` where `kind` is one of:
+    `kind` is one of:
     - `"skip"`: suppressed as redundant/noisy (may still carry `step_hint`)
     - `"milestone"`: always-show high-signal event (session init, file edits, errors, controls)
     - `"activity"`: throttled work progress (commands, file reads/searches)
     - `"reasoning"`: slower-throttled thinking status
-    - `"result"`: terminal turn completion (handled by reserved closing summary)
+    - `"result"`: terminal turn completion (`tag` is None, `detail` carries compact usage fragment)
     """
     etype = obj.get("type")
 
     # Shared synthetic wrapper events
     if etype == "worker.steered":
         msg = _one_line(redact_preview_text(str(obj.get("message") or "")), 80)
-        return "milestone", f"🧭 steer: {msg}", "已注入纠偏"
+        return "milestone", "steer", msg, "steered"
     if etype == "worker.interrupt_requested":
-        return "milestone", "🛑 已请求中断 (interrupt)", "正在中断"
+        return "milestone", "stop", "interrupt requested", "interrupting"
     if etype == "worker.idle_timeout":
         secs = obj.get("idle_timeout_seconds", "?")
-        return "milestone", f"⏱️ 静默超时 ({secs}s 无新事件)", "静默超时"
+        return "milestone", "stop", f"idle timeout ({secs}s without events)", "idle timeout"
 
     if provider == "codex":
         return _classify_codex_event(obj, cwd=cwd)
@@ -279,7 +239,22 @@ def classify_compact_event(
         return _classify_claude_event(obj, cwd=cwd)
     if provider == "agy":
         return _classify_agy_event(obj, cwd=cwd)
-    return "skip", None, None
+    return "skip", None, None, None
+
+
+def classify_compact_event(
+    provider: str,
+    obj: dict[str, Any],
+    *,
+    cwd: Path | None = None,
+) -> tuple[str, str | None, str | None]:
+    """Classify a raw JSONL event for `compact` progress mode as `(kind, text_without_ts, step_hint)`."""
+    kind, tag, detail, step_hint = classify_compact_event_tagged(provider, obj, cwd=cwd)
+    if kind == "result":
+        return kind, detail, step_hint
+    if tag is None:
+        return kind, None, step_hint
+    return kind, format_log_body(tag, detail or "", unicode=True), step_hint
 
 
 def _classify_codex_item(
@@ -287,27 +262,27 @@ def _classify_codex_item(
     *,
     completed: bool,
     cwd: Path | None = None,
-) -> tuple[str, str | None, str | None]:
+) -> tuple[str, str | None, str | None, str | None]:
     itype = str(item.get("type") or "")
     if not completed:
         if itype in ("command_execution", "commandExecution"):
             cmd = redact_preview_text(_strip_shell_wrapper(str(item.get("command") or "")))
-            return "activity", f"⚙️ 命令: {_one_line(cmd, 88)}", f"执行命令: {_one_line(cmd, 45)}"
+            return "activity", "cmd", _one_line(cmd, 88), f"running: {_one_line(cmd, 45)}"
         if itype in ("file_change", "fileChange", "patch"):
-            return "skip", None, "编辑文件"
+            return "skip", None, None, "editing"
         if itype in ("agent_message", "agentMessage", "reasoning"):
-            return "skip", None, "思考中"
+            return "skip", None, None, "thinking"
         if itype:
-            return "activity", f"🔧 {itype}", itype
-        return "skip", None, None
+            return "activity", "tool", itype, itype
+        return "skip", None, None, None
 
     # Completed item
     if itype in ("command_execution", "commandExecution"):
         exit_code = item.get("exit_code") if "exit_code" in item else item.get("exitCode")
         if exit_code is not None and exit_code != 0:
             cmd = redact_preview_text(_strip_shell_wrapper(str(item.get("command") or "")))
-            return "milestone", f"❌ 命令失败 (exit={exit_code}): {_one_line(cmd, 74)}", "分析失败"
-        return "skip", None, "思考/规划"
+            return "milestone", "fail", f"cmd exit={exit_code}: {_one_line(cmd, 74)}", "analyzing failure"
+        return "skip", None, None, "planning"
     if itype in ("file_change", "fileChange", "patch"):
         changes = item.get("changes")
         paths = (
@@ -316,13 +291,13 @@ def _classify_codex_item(
             else []
         )
         if paths:
-            preview = ", ".join(paths[:3]) + (f" 等{len(paths)}个" if len(paths) > 3 else "")
+            preview = ", ".join(paths[:3]) + (f" (+{len(paths) - 3} more)" if len(paths) > 3 else "")
         else:
             preview = _one_line(str(item.get("path") or "workspace"), 76)
-        return "milestone", f"📝 编辑: {preview}", "思考/规划"
+        return "milestone", "edit", preview, "planning"
     if itype == "error":
         msg = _one_line(redact_preview_text(str(item.get("message") or item.get("text") or "")), 88)
-        return "milestone", f"⚠️ 错误: {msg}", "处理错误"
+        return "milestone", "warn", msg, "handling error"
     if itype == "reasoning":
         raw_text = item.get("text")
         if not raw_text:
@@ -332,19 +307,23 @@ def _classify_codex_item(
             elif summary:
                 raw_text = str(summary)
         txt = _one_line(redact_preview_text(str(raw_text or "")), 84)
-        return ("reasoning", f"🧠 {txt}", "思考中") if txt else ("skip", None, "思考中")
+        return ("reasoning", "think", txt, "thinking") if txt else ("skip", None, None, "thinking")
     if itype in ("agent_message", "agentMessage"):
-        return "skip", None, "整理结论"
-    return "skip", None, None
+        return "skip", None, None, "drafting reply"
+    return "skip", None, None, None
 
 
-def _classify_codex_event(obj: dict[str, Any], *, cwd: Path | None = None) -> tuple[str, str | None, str | None]:
+def _classify_codex_event(
+    obj: dict[str, Any],
+    *,
+    cwd: Path | None = None,
+) -> tuple[str, str | None, str | None, str | None]:
     etype = obj.get("type")
     if etype == "thread.started":
         tid = str(obj.get("thread_id") or "unknown")
-        return "milestone", f"🧵 thread={tid}", "思考/规划"
+        return "milestone", "init", f"thread={tid}", "planning"
     if etype == "turn.started":
-        return "skip", None, "思考/规划"
+        return "skip", None, None, "planning"
     if etype == "item.started":
         item = obj.get("item") if isinstance(obj.get("item"), dict) else {}
         return _classify_codex_item(item, completed=False, cwd=cwd)
@@ -353,10 +332,10 @@ def _classify_codex_event(obj: dict[str, Any], *, cwd: Path | None = None) -> tu
         return _classify_codex_item(item, completed=True, cwd=cwd)
     if etype in ("error", "turn.failed"):
         msg = _one_line(redact_preview_text(str(obj.get("message") or obj.get("error") or "")), 88)
-        return "milestone", f"⚠️ 错误: {msg}", "发生错误"
+        return "milestone", "warn", msg, "error"
     if etype == "turn.completed":
         frag = _summarize_usage_fragment(obj.get("usage"))
-        return "result", frag or None, "已完成"
+        return "result", None, frag or None, "done"
 
     # app-server JSON-RPC notifications
     method = obj.get("method")
@@ -364,9 +343,9 @@ def _classify_codex_event(obj: dict[str, Any], *, cwd: Path | None = None) -> tu
     if method == "thread/started":
         thread = params.get("thread") if isinstance(params.get("thread"), dict) else {}
         tid = str(params.get("threadId") or thread.get("id") or "unknown")
-        return "milestone", f"🧵 thread={tid}", "思考/规划"
+        return "milestone", "init", f"thread={tid}", "planning"
     if method == "turn/started":
-        return "skip", None, "思考/规划"
+        return "skip", None, None, "planning"
     if method == "item/started":
         item = params.get("item") if isinstance(params.get("item"), dict) else {}
         return _classify_codex_item(item, completed=False, cwd=cwd)
@@ -377,17 +356,21 @@ def _classify_codex_event(obj: dict[str, Any], *, cwd: Path | None = None) -> tu
         err = params.get("error") if isinstance(params.get("error"), dict) else {}
         msg = _one_line(redact_preview_text(str(err.get("message") or params)), 84)
         suffix = " (retry)" if params.get("willRetry") else ""
-        return "milestone", f"⚠️ 错误{suffix}: {msg}", "处理错误"
+        return "milestone", "warn", f"{msg}{suffix}", "handling error"
     if method == "turn/completed":
         turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
         tstatus = str(turn.get("status") or "completed")
-        return "result", f"status={tstatus}" if tstatus != "completed" else None, tstatus
+        return "result", None, (f"status={tstatus}" if tstatus != "completed" else None), tstatus
     if method == "thread/tokenUsage/updated":
-        return "skip", None, None
-    return "skip", None, None
+        return "skip", None, None, None
+    return "skip", None, None, None
 
 
-def _classify_claude_event(obj: dict[str, Any], *, cwd: Path | None = None) -> tuple[str, str | None, str | None]:
+def _classify_claude_event(
+    obj: dict[str, Any],
+    *,
+    cwd: Path | None = None,
+) -> tuple[str, str | None, str | None, str | None]:
     etype = obj.get("type")
     if etype == "system":
         subtype = str(obj.get("subtype") or "")
@@ -395,21 +378,21 @@ def _classify_claude_event(obj: dict[str, Any], *, cwd: Path | None = None) -> t
             sid = str(obj.get("session_id") or "unknown")
             model = str(obj.get("model") or "")
             detail = f" (model={model})" if model else ""
-            return "milestone", f"🧵 session={sid}{detail}", "思考/规划"
+            return "milestone", "init", f"session={sid}{detail}", "planning"
         if subtype == "thinking_tokens":
-            return "skip", None, "思考中"
+            return "skip", None, None, "thinking"
         if subtype in ("hook_started", "hook_response") and (obj.get("outcome") == "error" or obj.get("is_error")):
             msg = _one_line(redact_preview_text(str(obj.get("stderr") or obj.get("error") or "")), 84)
-            return "milestone", f"⚠️ Hook 异常: {msg}", None
-        return "skip", None, None
+            return "milestone", "warn", f"hook error: {msg}", None
+        return "skip", None, None, None
 
     if etype == "assistant":
         msg = obj.get("message")
         if not isinstance(msg, dict):
-            return "skip", None, None
+            return "skip", None, None, None
         content = msg.get("content")
         if not isinstance(content, list):
-            return "skip", None, "整理结论"
+            return "skip", None, None, "drafting reply"
 
         edits: list[str] = []
         commands: list[str] = []
@@ -446,22 +429,22 @@ def _classify_claude_event(obj: dict[str, Any], *, cwd: Path | None = None) -> t
                 thinking_text = _one_line(redact_preview_text(str(block.get("thinking") or block.get("text") or "")), 84)
 
         if edits:
-            preview = ", ".join(edits[:3]) + (f" 等{len(edits)}个" if len(edits) > 3 else "")
-            return "milestone", f"📝 编辑: {preview}", f"编辑 {edits[0]}"
+            preview = ", ".join(edits[:3]) + (f" (+{len(edits) - 3} more)" if len(edits) > 3 else "")
+            return "milestone", "edit", preview, f"editing {edits[0]}"
         if commands:
-            suffix = f" (+{len(commands) - 1} 条)" if len(commands) > 1 else ""
-            return "activity", f"⚙️ 命令: {commands[0]}{suffix}", f"执行命令: {_one_line(commands[0], 40)}"
+            suffix = f" (+{len(commands) - 1} more)" if len(commands) > 1 else ""
+            return "activity", "cmd", f"{commands[0]}{suffix}", f"running: {_one_line(commands[0], 40)}"
         if reads:
             preview = ", ".join(reads[:2]) + (f" (+{len(reads) - 2})" if len(reads) > 2 else "")
-            return "activity", f"🔍 {preview}", "阅读/检索代码"
+            return "activity", "read", preview, "reading code"
         if other_tools:
             if other_tools == ["StructuredOutput"]:
-                return "activity", "📋 生成结构化回执", "生成结构化输出"
+                return "activity", "tool", "StructuredOutput", "generating structured output"
             preview = ", ".join(other_tools[:3]) + (f" (+{len(other_tools) - 3})" if len(other_tools) > 3 else "")
-            return "activity", f"🔧 调用工具: {preview}", f"调用 {other_tools[0]}"
+            return "activity", "tool", preview, f"running {other_tools[0]}"
         if thinking_text:
-            return "reasoning", f"🧠 {thinking_text}", "思考中"
-        return "skip", None, "整理结论"
+            return "reasoning", "think", thinking_text, "thinking"
+        return "skip", None, None, "drafting reply"
 
     if etype == "user":
         msg = obj.get("message")
@@ -470,12 +453,12 @@ def _classify_claude_event(obj: dict[str, Any], *, cwd: Path | None = None) -> t
             for block in content:
                 if isinstance(block, dict) and block.get("type") == "tool_result" and block.get("is_error"):
                     err_txt = _one_line(redact_preview_text(str(block.get("content") or "tool error")), 84)
-                    return "milestone", f"❌ 工具错误: {err_txt}", "处理错误"
-        return "skip", None, "思考/规划"
+                    return "milestone", "fail", f"tool: {err_txt}", "handling error"
+        return "skip", None, None, "planning"
 
     if etype == "error":
         err = _one_line(redact_preview_text(str(obj.get("error") or obj.get("message") or "")), 88)
-        return "milestone", f"⚠️ 错误: {err}", "发生错误"
+        return "milestone", "warn", err, "error"
 
     if etype == "result":
         frag = _summarize_usage_fragment(obj.get("usage"), obj.get("total_cost_usd"))
@@ -483,19 +466,23 @@ def _classify_claude_event(obj: dict[str, Any], *, cwd: Path | None = None) -> t
         subtype = str(obj.get("subtype") or "")
         if is_err and subtype:
             frag = f"{subtype} {frag}".strip()
-        return "result", frag or None, "已完成" if not is_err else (subtype or "error")
+        return "result", None, frag or None, "done" if not is_err else (subtype or "error")
 
-    return "skip", None, None
+    return "skip", None, None, None
 
 
-def _classify_agy_event(obj: dict[str, Any], *, cwd: Path | None = None) -> tuple[str, str | None, str | None]:
+def _classify_agy_event(
+    obj: dict[str, Any],
+    *,
+    cwd: Path | None = None,
+) -> tuple[str, str | None, str | None, str | None]:
     ev = obj.get("event")
     if ev == "init":
         init_obj = obj.get("init") if isinstance(obj.get("init"), dict) else {}
         cid = str(obj.get("conversation_id") or init_obj.get("conversation_id") or "unknown")
         model = str(init_obj.get("model") or "")
         detail = f" (model={model})" if model else ""
-        return "milestone", f"🧵 conversation={cid}{detail}", "思考/规划"
+        return "milestone", "init", f"conversation={cid}{detail}", "planning"
 
     if ev == "step_update":
         su = obj.get("step_update") if isinstance(obj.get("step_update"), dict) else {}
@@ -509,22 +496,22 @@ def _classify_agy_event(obj: dict[str, Any], *, cwd: Path | None = None) -> tupl
                 low_name = tool_name.lower()
                 if any(tok in low_name for tok in ("write", "edit", "replace", "patch")):
                     label = target or tool_name
-                    return "milestone", f"📝 编辑: {_one_line(label, 84)}", f"编辑 {_one_line(label, 40)}"
+                    return "milestone", "edit", _one_line(label, 84), f"editing {_one_line(label, 40)}"
                 if "command" in low_name or low_name in ("bash", "shell"):
                     label = target or tool_name
-                    return "activity", f"⚙️ 命令: {_one_line(label, 84)}", f"执行命令: {_one_line(label, 40)}"
+                    return "activity", "cmd", _one_line(label, 84), f"running: {_one_line(label, 40)}"
                 if any(tok in low_name for tok in ("read", "view", "grep", "find", "list", "search")):
                     label = f"{tool_name}({target})" if target else tool_name
-                    return "activity", f"🔍 {_one_line(label, 88)}", "阅读/检索代码"
+                    return "activity", "read", _one_line(label, 88), "reading code"
                 label = f"{tool_name}: {target}" if target else tool_name
-                return "activity", f"🔧 {_one_line(label, 88)}", f"调用 {tool_name}"
+                return "activity", "tool", _one_line(label, 88), f"running {tool_name}"
             if state == "ERROR":
                 err_obj = ti.get("error") if isinstance(ti.get("error"), dict) else {}
                 msg = _one_line(redact_preview_text(str(err_obj.get("message") or "tool error")), 80)
-                return "milestone", f"❌ {tool_name} 失败: {msg}", f"{tool_name} 失败"
+                return "milestone", "fail", f"{tool_name}: {msg}", f"{tool_name} failed"
         if step_type == "agent_response" and state == "DONE":
-            return "skip", None, "整理结论"
-        return "skip", None, None
+            return "skip", None, None, "drafting reply"
+        return "skip", None, None, None
 
     if ev == "result":
         res = obj.get("result") if isinstance(obj.get("result"), dict) else {}
@@ -532,9 +519,9 @@ def _classify_agy_event(obj: dict[str, Any], *, cwd: Path | None = None) -> tupl
         status = str(res.get("status") or "")
         if status and status != "SUCCESS":
             frag = f"status={status} {frag}".strip()
-        return "result", frag or None, status or "已完成"
+        return "result", None, frag or None, status or "done"
 
-    return "skip", None, None
+    return "skip", None, None, None
 
 
 def _clip_line_to_utf8_bytes(line: str, max_bytes: int) -> str | None:
@@ -545,7 +532,7 @@ def _clip_line_to_utf8_bytes(line: str, max_bytes: int) -> str | None:
     if len(raw) <= max_bytes:
         return line
     target = max_bytes - 1  # reserve newline
-    ellipsis = "…"
+    ellipsis = "..."
     ell_bytes = len(ellipsis.encode("utf-8"))
     if target <= ell_bytes:
         return None
@@ -616,9 +603,9 @@ class LiveProgressEmitter:
         self._last_emit_mono = 0.0
         self._last_activity_mono = -1e9
         self._last_reasoning_mono = -1e9
-        self._last_body_text: str | None = None
+        self._last_body_key: tuple[str, str] | None = None
         self._last_command_preview: str | None = None
-        self._current_step = "启动中"
+        self._current_step = "starting"
         self._body_lines_emitted = 0
         self._bytes_emitted = 0
         self._capped = False
@@ -635,6 +622,12 @@ class LiveProgressEmitter:
     def _stream(self) -> TextIO:
         return self._explicit_stream if self._explicit_stream is not None else sys.stderr
 
+    def _newline_extra_bytes(self, out: TextIO) -> int:
+        # Windows text streams translate `\n` -> `\r\n` (+1 byte per line) unless plain StringIO.
+        if sys.platform == "win32" and type(out) is not io.StringIO:
+            return 1
+        return 0
+
     def _ts(self) -> str:
         return dt.datetime.now().strftime("%H:%M:%S")
 
@@ -650,96 +643,192 @@ class LiveProgressEmitter:
         limit = self.max_bytes - (self._footer_reserve_bytes() if reserve_footer else 0)
         return max(0, limit - self._bytes_emitted)
 
-    def _write_line_locked(
+    def _write_tagged_line_locked(
         self,
-        line: str,
+        ts: str,
+        tag: str,
+        detail: str,
         *,
         enforce_budget: bool = True,
         reserve_footer: bool = True,
         allow_clip: bool = False,
+        max_chars: int | None = DEFAULT_LINE_MAX_CHARS,
     ) -> bool:
-        """Write a single line to stderr while holding `self._lock`, strictly honoring `max_bytes`."""
-        text_to_write = line
+        """Write a single structured log line to stderr while holding `self._lock`."""
+        out = self._stream()
+        nl_extra = self._newline_extra_bytes(out)
+        use_unicode = supports_unicode(out)
+        use_color = supports_color(out)
+
+        clipped_detail = sanitize_for_stream(strip_terminal_controls(detail), out)
+        if max_chars is not None and clipped_detail:
+            prefix_len = len(format_log_line(ts, tag, "X", unicode=use_unicode, color=False)) - 1
+            clipped_detail = _one_line(clipped_detail, max(1, max_chars - prefix_len))
+
+        plain_line = format_log_line(ts, tag, clipped_detail, unicode=use_unicode, color=False)
+        can_color = use_color
+        rem = self._remaining_bytes(reserve_footer=reserve_footer)
+
         if self.progress_mode == "compact" and enforce_budget:
-            rem = self._remaining_bytes(reserve_footer=reserve_footer)
-            encoded_len = len((text_to_write + "\n").encode("utf-8", errors="replace"))
-            if encoded_len > rem:
+            if rem <= 1 + nl_extra:
+                return False
+            plain_len = len((plain_line + "\n").encode("utf-8", errors="replace")) + nl_extra
+            if plain_len > rem:
                 if not allow_clip:
                     return False
-                clipped = _clip_line_to_utf8_bytes(text_to_write, rem)
-                if clipped is None:
-                    return False
-                text_to_write = clipped
+                prefix_plain = format_log_line(ts, tag, "X", unicode=use_unicode, color=False)[:-1]
+                prefix_bytes = len(prefix_plain.encode("utf-8", errors="replace"))
+                detail_budget = rem - nl_extra - prefix_bytes
+                clipped_d = (
+                    _clip_line_to_utf8_bytes(clipped_detail, detail_budget)
+                    if clipped_detail and detail_budget > 1
+                    else None
+                )
+                if clipped_d is not None:
+                    clipped_detail = clipped_d
+                    plain_line = format_log_line(ts, tag, clipped_detail, unicode=use_unicode, color=False)
+                else:
+                    fallback = _clip_line_to_utf8_bytes(plain_line, rem - nl_extra)
+                    if fallback is None:
+                        return False
+                    plain_line = fallback
+                    can_color = False
 
-        encoded = (text_to_write + "\n").encode("utf-8", errors="replace")
-        try:
-            out = self._stream()
-            out.write(text_to_write + "\n")
-            out.flush()
-        except OSError:
+        text_to_write = plain_line
+        if can_color:
+            styled = format_log_line(ts, tag, clipped_detail, unicode=use_unicode, color=True)
+            styled_cost = len((styled + "\n").encode("utf-8", errors="replace")) + nl_extra
+            if self.progress_mode != "compact" or not enforce_budget or styled_cost <= rem:
+                text_to_write = styled
+
+        return self._write_raw_locked(
+            text_to_write,
+            enforce_budget=(self.progress_mode == "compact" and enforce_budget),
+        )
+
+    def _write_raw_locked(self, text_to_write: str, *, enforce_budget: bool = False) -> bool:
+        out = self._stream()
+        nl_extra = self._newline_extra_bytes(out) * (text_to_write.count("\n") + 1)
+        planned_cost = len((text_to_write + "\n").encode("utf-8", errors="replace")) + nl_extra
+        if enforce_budget and self._bytes_emitted + planned_cost > self.max_bytes:
             return False
-        self._bytes_emitted += len(encoded)
+        ok, written_bytes = write_line_safe(out, text_to_write)
+        if not ok:
+            return False
+        self._bytes_emitted += written_bytes + nl_extra
         self._last_emit_mono = time.monotonic()
         return True
 
     def _emit_header_locked(self) -> None:
         ts = self._ts()
-        cwd_short = _short_path(str(self.cwd))
-        wt_part = f" | worktree={_short_path(self.worktree_path)}" if self.worktree_path else ""
-        header1 = f"[{ts}] ▶ {self.provider} {self.action} | mode={self.mode} | backend={self.backend} | cwd={cwd_short}{wt_part}"
-        if self.progress_mode == "compact":
-            header1 = _one_line(header1, DEFAULT_LINE_MAX_CHARS)
-        self._write_line_locked(header1, enforce_budget=True, reserve_footer=True, allow_clip=True)
+        cwd_short = redact_preview_text(_short_path(str(self.cwd)))
+        wt_part = (
+            f" | worktree={redact_preview_text(_short_path(self.worktree_path))}"
+            if self.worktree_path
+            else ""
+        )
+        header1_detail = f"{self.provider} {self.action} | {self.mode} | {self.backend} | {cwd_short}{wt_part}"
+        self._write_tagged_line_locked(
+            ts,
+            "start",
+            header1_detail,
+            enforce_budget=True,
+            reserve_footer=True,
+            allow_clip=True,
+            max_chars=DEFAULT_LINE_MAX_CHARS if self.progress_mode == "compact" else None,
+        )
 
         if self.entrypoint is not None:
-            watch_cmd = format_watch_command(self.run_dir, self.entrypoint, self.prefix_args)
-            header2 = f"[{ts}]   watch: {watch_cmd}"
+            watch_cmd = redact_preview_text(format_watch_command(self.run_dir, self.entrypoint, self.prefix_args))
+            wrote_second = self._write_tagged_line_locked(
+                ts,
+                "watch",
+                watch_cmd,
+                enforce_budget=True,
+                reserve_footer=True,
+                allow_clip=False,
+                max_chars=None,
+            )
         else:
-            header2 = f"[{ts}]   run_dir: {self.run_dir}"
-        # Only emit line 2 verbatim when it fits within budget (never print a truncated command)
-        if not self._write_line_locked(header2, enforce_budget=True, reserve_footer=True, allow_clip=False):
-            fallback = f"[{ts}]   run_dir: {_short_path(str(self.run_dir))}"
-            self._write_line_locked(fallback, enforce_budget=True, reserve_footer=True, allow_clip=True)
+            wrote_second = self._write_tagged_line_locked(
+                ts,
+                "dir",
+                redact_preview_text(str(self.run_dir)),
+                enforce_budget=True,
+                reserve_footer=True,
+                allow_clip=False,
+                max_chars=None,
+            )
+        # Only emit verbatim watch/run_dir when it fits within budget (never print a truncated command)
+        if not wrote_second:
+            self._write_tagged_line_locked(
+                ts,
+                "dir",
+                redact_preview_text(_short_path(str(self.run_dir))),
+                enforce_budget=True,
+                reserve_footer=True,
+                allow_clip=True,
+                max_chars=DEFAULT_LINE_MAX_CHARS,
+            )
 
     def _trigger_cap_notice_locked(self) -> None:
         if self._capped:
             return
         self._capped = True
         notice = (
-            f"[{self._ts()}] … 精简进度已达上限 ({self._body_lines_emitted} 行)，"
-            "后续仅显示低频心跳；完整流请运行上方 watch 命令"
+            f"compact cap reached ({self._body_lines_emitted} lines); "
+            "heartbeat only, run watch above for full log"
         )
-        self._write_line_locked(notice, enforce_budget=True, reserve_footer=True, allow_clip=True)
+        self._write_tagged_line_locked(
+            self._ts(),
+            "limit",
+            notice,
+            enforce_budget=True,
+            reserve_footer=True,
+            allow_clip=True,
+            max_chars=DEFAULT_LINE_MAX_CHARS,
+        )
 
-    def _emit_compact_body_locked(self, text: str) -> None:
+    def _emit_compact_body_locked(self, tag: str, detail: str) -> None:
         if self._capped:
             return
+        body_key = (tag, detail)
         # Deduplicate consecutive identical lines
-        if text == self._last_body_text:
+        if body_key == self._last_body_key:
             return
         # If a failed command immediately follows the exact command start line, omit repeating the command text
+        eff_detail = detail
         if (
-            text.startswith("❌ 命令失败 (exit=")
-            and ": " in text
+            tag == "fail"
+            and eff_detail.startswith("cmd exit=")
+            and ": " in eff_detail
             and self._last_command_preview is not None
         ):
-            prefix, cmd_part = text.split(": ", 1)
-            if cmd_part == self._last_command_preview or self._last_command_preview.startswith(cmd_part.rstrip("…")):
-                text = prefix
+            prefix, cmd_part = eff_detail.split(": ", 1)
+            stripped_part = cmd_part.rstrip(".")
+            if cmd_part == self._last_command_preview or (
+                stripped_part and self._last_command_preview.startswith(stripped_part)
+            ):
+                eff_detail = prefix
 
-        ts = self._ts()
-        clipped = _one_line(text, DEFAULT_LINE_MAX_CHARS - 11)
-        full_line = f"[{ts}] {clipped}"
         if self._body_lines_emitted >= self.max_body_lines:
             self._trigger_cap_notice_locked()
             return
-        if not self._write_line_locked(full_line, enforce_budget=True, reserve_footer=True, allow_clip=False):
+        if not self._write_tagged_line_locked(
+            self._ts(),
+            tag,
+            eff_detail,
+            enforce_budget=True,
+            reserve_footer=True,
+            allow_clip=False,
+            max_chars=DEFAULT_LINE_MAX_CHARS,
+        ):
             self._trigger_cap_notice_locked()
             return
         self._body_lines_emitted += 1
-        self._last_body_text = text
-        if text.startswith("⚙️ 命令: "):
-            self._last_command_preview = text[len("⚙️ 命令: ") :]
+        self._last_body_key = body_key
+        if tag == "cmd":
+            self._last_command_preview = detail
         else:
             self._last_command_preview = None
 
@@ -751,29 +840,38 @@ class LiveProgressEmitter:
             ts = self._ts()
             formatted, hint = self.format_event_line(obj, ts)
             if hint:
-                self._current_step = hint
+                self._current_step = strip_terminal_controls(redact_preview_text(hint))
             if formatted:
-                self._write_line_locked(formatted, enforce_budget=False, reserve_footer=False)
+                out = self._stream()
+                adapted = adapt_log_lines(
+                    formatted,
+                    unicode=supports_unicode(out),
+                    color=supports_color(out),
+                    redact=True,
+                    stream=out,
+                )
+                self._write_raw_locked(adapted)
             return
 
         # Compact mode
-        kind, text, hint = classify_compact_event(self.provider, obj, cwd=self.cwd)
+        kind, tag, detail, hint = classify_compact_event_tagged(self.provider, obj, cwd=self.cwd)
         if hint:
-            self._current_step = hint
+            self._current_step = strip_terminal_controls(redact_preview_text(hint))
         if kind == "skip":
             return
         if kind == "result":
-            if text:
-                self._result_fragment = text
+            if detail:
+                self._result_fragment = detail
             return
-        if not text:
+        if tag is None:
             return
+        text_detail = detail or ""
         if kind == "milestone":
-            self._emit_compact_body_locked(text)
+            self._emit_compact_body_locked(tag, text_detail)
             return
         if kind == "activity":
             if (now - self._last_activity_mono) >= self.activity_interval:
-                self._emit_compact_body_locked(text)
+                self._emit_compact_body_locked(tag, text_detail)
                 self._last_activity_mono = now
             return
         if kind == "reasoning":
@@ -781,7 +879,7 @@ class LiveProgressEmitter:
                 (now - self._last_reasoning_mono) >= self.reasoning_interval
                 and (now - self._last_emit_mono) >= self.reasoning_interval
             ):
-                self._emit_compact_body_locked(text)
+                self._emit_compact_body_locked(tag, text_detail)
                 self._last_reasoning_mono = now
 
     def _drain_events_locked(self, *, allow_partial: bool) -> bool:
@@ -817,12 +915,16 @@ class LiveProgressEmitter:
     def _maybe_emit_heartbeat_locked(self) -> None:
         now = time.monotonic()
         elapsed = int(max(0.0, now - self._started_mono))
+        hb_detail = f"{elapsed}s | {self._events_seen} events | {self._current_step}"
         if self.progress_mode == "full":
             if self.heartbeat_seconds > 0 and (now - self._last_emit_mono) >= self.heartbeat_seconds:
-                self._write_line_locked(
-                    f"[{self._ts()}] 💓 运行中 {elapsed}s | {self._events_seen} events | 当前: {self._current_step}",
+                self._write_tagged_line_locked(
+                    self._ts(),
+                    "wait",
+                    hb_detail,
                     enforce_budget=False,
                     reserve_footer=False,
+                    max_chars=None,
                 )
             return
 
@@ -832,17 +934,20 @@ class LiveProgressEmitter:
                 and self.throttled_heartbeat_seconds > 0
                 and (now - self._last_emit_mono) >= self.throttled_heartbeat_seconds
             ):
-                hb = _one_line(
-                    f"[{self._ts()}] 💓 运行中 {elapsed}s | {self._events_seen} events | 当前: {self._current_step}",
-                    DEFAULT_LINE_MAX_CHARS,
-                )
-                if self._write_line_locked(hb, enforce_budget=True, reserve_footer=True, allow_clip=False):
+                if self._write_tagged_line_locked(
+                    self._ts(),
+                    "wait",
+                    hb_detail,
+                    enforce_budget=True,
+                    reserve_footer=True,
+                    allow_clip=False,
+                    max_chars=DEFAULT_LINE_MAX_CHARS,
+                ):
                     self._post_cap_heartbeats += 1
             return
 
         if self.heartbeat_seconds > 0 and (now - self._last_emit_mono) >= self.heartbeat_seconds:
-            hb_text = f"💓 运行中 {elapsed}s | {self._events_seen} events | 当前: {self._current_step}"
-            self._emit_compact_body_locked(hb_text)
+            self._emit_compact_body_locked("wait", hb_detail)
 
     def _loop(self) -> None:
         while not self._stop_event.is_set():
@@ -867,18 +972,25 @@ class LiveProgressEmitter:
         elapsed = round(max(0.0, time.monotonic() - self._started_mono), 1)
         status = self._final_status or "done"
         if status == "ok" or (status == "done" and self._final_exit_code in (None, 0)):
-            icon, label = "🏁", "完成"
+            tag, state_label = "done", "ok"
         elif status == "interrupted":
-            icon, label = "🛑", "已中断"
+            tag, state_label = "stop", "interrupted"
         else:
             code_part = f" exit={self._final_exit_code}" if self._final_exit_code is not None else ""
-            icon, label = "❌", f"结束 ({status}{code_part})"
+            tag, state_label = "fail", f"{status}{code_part}"
 
-        parts = [f"{elapsed:g}s", f"{self._events_seen} events"]
+        parts = [state_label, f"{elapsed:g}s", f"{self._events_seen} events"]
         if self._result_fragment:
             parts.append(self._result_fragment)
-        footer = _one_line(f"[{self._ts()}] {icon} {label} | {' | '.join(parts)}", DEFAULT_LINE_MAX_CHARS)
-        self._write_line_locked(footer, enforce_budget=True, reserve_footer=False, allow_clip=True)
+        self._write_tagged_line_locked(
+            self._ts(),
+            tag,
+            " | ".join(parts),
+            enforce_budget=True,
+            reserve_footer=False,
+            allow_clip=True,
+            max_chars=DEFAULT_LINE_MAX_CHARS,
+        )
 
     def start(self) -> None:
         if not self.enabled:

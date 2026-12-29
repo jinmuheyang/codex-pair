@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from pair_core.common import _one_line
+from pair_core.log_format import format_log_line, format_sub_line, redact_preview_text
 from pair_core.watch import launch_watch_terminal as _core_launch_watch_terminal
 from pair_core.watch import run_watch as _core_run_watch
 
@@ -108,22 +109,22 @@ def _format_exec_item(item: dict[str, Any], ts_label: str, *, completed: bool) -
     itype = str(item.get("type") or "step")
     if not completed:
         if itype in ("command_execution", "commandExecution"):
-            cmd = str(item.get("command") or "")
-            return f"[{ts_label}] ⚙️  执行命令: {_one_line(cmd, 140)}", f"执行命令: {_one_line(cmd, 60)}"
-        return f"[{ts_label}] 🔧 开始 {itype}", itype
+            cmd = redact_preview_text(str(item.get("command") or ""))
+            return format_log_line(ts_label, "cmd", _one_line(cmd, 140)), f"running: {_one_line(cmd, 60)}"
+        return format_log_line(ts_label, "tool", f"start {itype}"), itype
 
     if itype in ("command_execution", "commandExecution"):
-        cmd = str(item.get("command") or "")
+        cmd = redact_preview_text(str(item.get("command") or ""))
         exit_code = item.get("exit_code") if "exit_code" in item else item.get("exitCode")
-        icon = "✅" if exit_code == 0 else "❌"
-        line = f"[{ts_label}] {icon} 命令完成 (exit={exit_code}): {_one_line(cmd, 120)}"
-        out = str(item.get("aggregated_output") or item.get("aggregatedOutput") or "").strip()
+        tag = "ok" if exit_code == 0 else "fail"
+        line = format_log_line(ts_label, tag, f"cmd exit={exit_code}: {_one_line(cmd, 120)}")
+        out = redact_preview_text(str(item.get("aggregated_output") or item.get("aggregatedOutput") or "").strip())
         if out:
-            line += f"\n  ↳ {_one_line(out, 160)}"
-        return line, "思考/规划下一步"
+            line += "\n" + format_sub_line(_one_line(out, 160))
+        return line, "planning"
     if itype in ("agent_message", "agentMessage"):
         text = str(item.get("text") or "")
-        return f"[{ts_label}] 💬 Codex: {_one_line(text, 220)}", None
+        return format_log_line(ts_label, "msg", f"codex: {_one_line(text, 220)}"), None
     if itype in ("file_change", "fileChange", "patch"):
         changes = item.get("changes")
         paths = (
@@ -132,10 +133,10 @@ def _format_exec_item(item: dict[str, Any], ts_label: str, *, completed: bool) -
             else []
         )
         if paths:
-            detail = ", ".join(paths[:5]) + (f" 等 {len(paths)} 个文件" if len(paths) > 5 else "")
+            detail = ", ".join(paths[:5]) + (f" (+{len(paths) - 5} more)" if len(paths) > 5 else "")
         else:
             detail = _one_line(str(item), 140)
-        return f"[{ts_label}] 📝 文件变更: {detail}", "思考/规划下一步"
+        return format_log_line(ts_label, "edit", detail), "planning"
     if itype == "reasoning":
         raw_text = item.get("text")
         if not raw_text:
@@ -145,31 +146,31 @@ def _format_exec_item(item: dict[str, Any], ts_label: str, *, completed: bool) -
             elif summary:
                 raw_text = str(summary)
         text = str(raw_text or "")
-        return f"[{ts_label}] 🧠 思考: {_one_line(text, 140)}", "思考中"
+        return format_log_line(ts_label, "think", _one_line(text, 140)), "thinking"
     if itype == "error":
-        msg = str(item.get("message") or item.get("text") or "")
-        return f"[{ts_label}] ⚠️  提示/错误: {_one_line(msg, 200)}", None
-    return f"[{ts_label}] ✔️  完成 {itype}", None
+        msg = redact_preview_text(str(item.get("message") or item.get("text") or ""))
+        return format_log_line(ts_label, "warn", _one_line(msg, 200)), None
+    return format_log_line(ts_label, "ok", f"completed {itype}"), None
 
 
 def format_event_line(obj: dict[str, Any], ts_label: str) -> tuple[str | None, str | None]:
     """Translate a Codex exec JSONL event or app-server JSON-RPC notification into a terminal line."""
     etype = obj.get("type")
     if etype == "worker.steered":
-        msg = str(obj.get("message") or "")
-        return f"[{ts_label}] 🧭 已注入纠偏 (steer): {_one_line(msg, 180)}", "已注入纠偏"
+        msg = redact_preview_text(str(obj.get("message") or ""))
+        return format_log_line(ts_label, "steer", _one_line(msg, 180)), "steered"
     if etype == "worker.interrupt_requested":
-        return f"[{ts_label}] 🛑 已请求中断 (interrupt)", "正在中断"
+        return format_log_line(ts_label, "stop", "interrupt requested"), "interrupting"
     if etype == "worker.idle_timeout":
         secs = obj.get("idle_timeout_seconds", "?")
-        return f"[{ts_label}] ⏱️  静默超时 ({secs}s 无新事件)，正在中止", "静默超时"
+        return format_log_line(ts_label, "stop", f"idle timeout ({secs}s without events), aborting"), "idle timeout"
 
     # Codex exec JSONL format
     if etype == "thread.started":
         tid = obj.get("thread_id") or extract_thread_id(obj) or "unknown"
-        return f"[{ts_label}] 🧵 会话已建立: {tid}", None
+        return format_log_line(ts_label, "init", f"thread={tid}"), None
     if etype == "turn.started":
-        return f"[{ts_label}] ▶️  开始执行", "思考/规划"
+        return format_log_line(ts_label, "start", "turn started"), "planning"
     if etype == "item.started":
         item = obj.get("item") if isinstance(obj.get("item"), dict) else {}
         return _format_exec_item(item, ts_label, completed=False)
@@ -177,23 +178,23 @@ def format_event_line(obj: dict[str, Any], ts_label: str) -> tuple[str | None, s
         item = obj.get("item") if isinstance(obj.get("item"), dict) else {}
         return _format_exec_item(item, ts_label, completed=True)
     if etype in ("error", "turn.failed"):
-        msg = str(obj.get("message") or obj.get("error") or obj)
-        return f"[{ts_label}] ⚠️  错误: {_one_line(msg, 200)}", None
+        msg = redact_preview_text(str(obj.get("message") or obj.get("error") or obj))
+        return format_log_line(ts_label, "warn", _one_line(msg, 200)), None
     if etype == "turn.completed":
         usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
         in_t = usage.get("input_tokens", "?")
         cached_t = usage.get("cached_input_tokens", "?")
         out_t = usage.get("output_tokens", "?")
-        return f"[{ts_label}] 🏁 本轮完成 (in={in_t}, cached={cached_t}, out={out_t})", "已完成"
+        return format_log_line(ts_label, "done", f"in={in_t} cached={cached_t} out={out_t}"), "done"
 
     # Codex app-server JSON-RPC v2 notification format
     method = obj.get("method")
     params = obj.get("params") if isinstance(obj.get("params"), dict) else {}
     if method == "thread/started":
         tid = extract_thread_id(params) or "unknown"
-        return f"[{ts_label}] 🧵 会话已建立 (app-server): {tid}", None
+        return format_log_line(ts_label, "init", f"thread={tid} (app-server)"), None
     if method == "turn/started":
-        return f"[{ts_label}] ▶️  开始执行 (app-server)", "思考/规划"
+        return format_log_line(ts_label, "start", "turn started (app-server)"), "planning"
     if method == "item/started":
         item = params.get("item") if isinstance(params.get("item"), dict) else {}
         return _format_exec_item(item, ts_label, completed=False)
@@ -202,22 +203,22 @@ def format_event_line(obj: dict[str, Any], ts_label: str) -> tuple[str | None, s
         return _format_exec_item(item, ts_label, completed=True)
     if method == "error":
         err = params.get("error") if isinstance(params.get("error"), dict) else {}
-        msg = str(err.get("message") or params)
+        msg = redact_preview_text(str(err.get("message") or params))
         will_retry = params.get("willRetry")
-        suffix = " (will retry)" if will_retry else ""
-        return f"[{ts_label}] ⚠️  错误{suffix}: {_one_line(msg, 200)}", None
+        suffix = " (retry)" if will_retry else ""
+        return format_log_line(ts_label, "warn", f"{_one_line(msg, 200)}{suffix}"), None
     if method == "turn/completed":
         turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
         tstatus = str(turn.get("status") or "completed")
-        icon = "🏁" if tstatus == "completed" else ("🛑" if tstatus == "interrupted" else "❌")
-        return f"[{ts_label}] {icon} 本轮结束 (status={tstatus})", tstatus
+        tag = "done" if tstatus == "completed" else ("stop" if tstatus == "interrupted" else "fail")
+        return format_log_line(ts_label, tag, f"status={tstatus}"), tstatus
     if method == "thread/tokenUsage/updated":
         tu = params.get("tokenUsage") if isinstance(params.get("tokenUsage"), dict) else {}
         total = tu.get("total") if isinstance(tu.get("total"), dict) else {}
         in_t = total.get("inputTokens", "?")
         cached_t = total.get("cachedInputTokens", "?")
         out_t = total.get("outputTokens", "?")
-        return f"[{ts_label}] 📊 Token 用量 (in={in_t}, cached={cached_t}, out={out_t})", None
+        return format_log_line(ts_label, "usage", f"in={in_t} cached={cached_t} out={out_t}"), None
     return None, None
 
 
