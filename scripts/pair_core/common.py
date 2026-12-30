@@ -63,6 +63,11 @@ def _env_lookup(env: Mapping[str, str], key: str) -> str:
     return ""
 
 
+def _resolve_abs_path(path: Path) -> Path:
+    """Resolve `path` to an absolute path, avoiding CPython 3.9 Windows relative `.resolve()` quirks."""
+    return Path(os.path.abspath(str(path.expanduser()))).resolve()
+
+
 def _env_path_or_default(
     env_var: str,
     default: Path,
@@ -71,7 +76,7 @@ def _env_path_or_default(
 ) -> Path:
     source = os.environ if env is None else env
     raw = _env_lookup(source, env_var)
-    return Path(raw).expanduser().resolve() if raw else default.expanduser().resolve()
+    return _resolve_abs_path(Path(raw)) if raw else _resolve_abs_path(default)
 
 
 def resolve_provider_root(
@@ -97,7 +102,7 @@ def resolve_provider_root(
         raise ValueError("Provider name must be non-empty.")
 
     if explicit is not None and str(explicit).strip():
-        return Path(str(explicit)).expanduser().resolve()
+        return _resolve_abs_path(Path(str(explicit)))
 
     source = os.environ if env is None else env
     kind_upper = kind.upper()
@@ -105,18 +110,18 @@ def resolve_provider_root(
     prov_var = f"{prov.upper()}_PAIR_{kind_upper}_ROOT"
     raw_prov = _env_lookup(source, prov_var)
     if raw_prov:
-        return Path(raw_prov).expanduser().resolve()
+        return _resolve_abs_path(Path(raw_prov))
 
     unified_var = f"CLI_PAIR_{kind_upper}_ROOT"
     raw_unified = _env_lookup(source, unified_var)
     if raw_unified:
-        return (Path(raw_unified).expanduser() / prov).resolve()
+        return _resolve_abs_path(Path(raw_unified).expanduser() / prov)
 
     raw_home = _env_lookup(source, "CLI_PAIR_HOME")
     if raw_home:
-        return (Path(raw_home).expanduser() / kind / prov).resolve()
+        return _resolve_abs_path(Path(raw_home).expanduser() / kind / prov)
 
-    return (Path.home() / DEFAULT_CLI_PAIR_HOME_NAME / kind / prov).resolve()
+    return _resolve_abs_path(Path.home() / DEFAULT_CLI_PAIR_HOME_NAME / kind / prov)
 
 
 def resolve_provider_runs_root(
@@ -609,10 +614,9 @@ def _signal_process_group_interrupt(proc: subprocess.Popen[Any]) -> None:
                 return
             except (OSError, ValueError):
                 pass
-        try:
-            proc.terminate()
-        except OSError:
-            pass
+        # On headless Windows (no attached console), terminate the full tree so `.cmd` wrappers
+        # do not leave descendant processes holding stdout/stderr pipes open.
+        _force_kill_process_group(proc)
         return
     try:
         os.killpg(proc.pid, signal.SIGINT)

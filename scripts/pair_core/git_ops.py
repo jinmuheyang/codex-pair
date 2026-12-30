@@ -841,8 +841,17 @@ class GitNetDeltaTracker:
         if self._tmp_dir is not None:
             tmp = self._tmp_dir
             self._tmp_dir = None
+
+            def _on_rm_error(func: Any, path_str: str, _exc_info: Any) -> None:
+                # Git creates read-only (0444) loose objects; clear read-only bit so Windows rmtree succeeds.
+                try:
+                    os.chmod(path_str, stat.S_IWRITE | stat.S_IREAD)
+                    func(path_str)
+                except OSError:
+                    pass
+
             try:
-                shutil.rmtree(tmp, ignore_errors=True)
+                shutil.rmtree(tmp, onerror=_on_rm_error)
             except OSError:
                 pass
 
