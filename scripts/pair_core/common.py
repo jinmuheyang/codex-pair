@@ -161,8 +161,11 @@ def find_non_empty_legacy_root(
     active_root: Path | None = None,
 ) -> Path | None:
     """Return a non-empty legacy root path when it differs from `active_root` (read-only hint)."""
-    legacy = legacy_provider_root(provider, kind)
-    if legacy is None or not legacy.is_dir():
+    try:
+        legacy = legacy_provider_root(provider, kind)
+        if legacy is None or not legacy.is_dir():
+            return None
+    except OSError:
         return None
     if active_root is not None:
         try:
